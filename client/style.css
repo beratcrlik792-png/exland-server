@@ -220,3 +220,59 @@ button:hover {
     grid-template-columns: repeat(2, 1fr);
   }
 }
+
+
+/* EXLAND Competitive rank display */
+.rank-section {
+  margin: 22px 0;
+  padding: 17px;
+  background: #0b1425;
+  border: 1px solid #2b3b52;
+  border-radius: 12px;
+}
+.rank-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 15px;
+}
+.rank-heading h3 { margin: 0 0 5px; color: #e2e8f0; }
+.rank-heading p, .rank-note { color: #94a3b8; font-size: 12px; }
+.rank-current {
+  border: 1px solid #b8794d;
+  color: #d6a078;
+  border-radius: 20px;
+  padding: 7px 12px;
+  font-size: 12px;
+  font-weight: bold;
+}
+.rank-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+.rank-card {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 7px;
+  padding: 12px 5px;
+  background: #121f33;
+  border: 1px solid color-mix(in srgb, var(--rank-color) 55%, #263449);
+  border-radius: 10px;
+  text-align: center;
+}
+.rank-icon {
+  width: 44px;
+  height: 44px;
+  object-fit: contain;
+  filter: drop-shadow(0 3px 7px color-mix(in srgb, var(--rank-color) 35%, transparent));
+}
+.rank-card strong { color: var(--rank-color); font-size: 13px; }
+.rank-card small { color: #94a3b8; font-size: 9px; letter-spacing: 1px; }
+.rank-note { margin-top: 12px; line-height: 1.5; }
+@media (max-width: 600px) {
+  .rank-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
