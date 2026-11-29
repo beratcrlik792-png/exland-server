@@ -200,6 +200,12 @@ async function initializeDatabase() {
       reason TEXT NOT NULL,
       created_at TIMESTAMPTZ DEFAULT NOW()
     );
+
+    CREATE TABLE IF NOT EXISTS exland_competitive_stats (
+      user_id UUID PRIMARY KEY REFERENCES exland_accounts(id) ON DELETE CASCADE,
+      ec INTEGER NOT NULL DEFAULT 0 CHECK (ec >= 0),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
   `);
 
   const adminName = process.env.ADMIN_USERNAME;
@@ -342,6 +348,71 @@ app.post("/api/login", async (req, res, next) => {
 });
 
 app.get("/api/me", auth, (req, res) => res.json({ user: req.user }));
+
+const COMPETITIVE_RANKS = [
+  { name: "Bronz", min: 0 },
+  { name: "Gümüş", min: 100 },
+  { name: "Altın", min: 250 },
+  { name: "Platin", min: 500 },
+  { name: "Elmas", min: 850 },
+  { name: "Usta", min: 1300 },
+  { name: "Efsane", min: 1900 }
+];
+
+function competitiveRank(ec) {
+  let rank = COMPETITIVE_RANKS[0];
+  for (const tier of COMPETITIVE_RANKS) {
+    if (ec >= tier.min) rank = tier;
+  }
+  const index = COMPETITIVE_RANKS.findIndex(tier => tier.name === rank.name);
+  return {
+    name: rank.name,
+    min: rank.min,
+    next: COMPETITIVE_RANKS[index + 1] || null
+  };
+}
+
+app.get("/api/competitive", auth, async (req, res, next) => {
+  try {
+    await pool.query(
+      "INSERT INTO exland_competitive_stats(user_id) VALUES($1) ON CONFLICT(user_id) DO NOTHING",
+      [req.user.id]
+    );
+    const result = await pool.query(
+      "SELECT ec FROM exland_competitive_stats WHERE user_id=$1",
+      [req.user.id]
+    );
+    const ec = result.rows[0].ec;
+    res.json({ ec, rank: competitiveRank(ec), ranks: COMPETITIVE_RANKS });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// EC ödülü yalnızca yönetici yetkisiyle verilebilir; istemci kendi puanını artıramaz.
+app.post("/api/admin/competitive/:id/award", auth, admin, async (req, res, next) => {
+  try {
+    const amount = Number(req.body.amount);
+    if (!Number.isInteger(amount) || amount < 1 || amount > 10000) {
+      return res.status(400).json({ error: "EC miktarı 1-10000 arasında tam sayı olmalı." });
+    }
+    const target = await pool.query("SELECT id FROM exland_accounts WHERE id=$1", [req.params.id]);
+    if (!target.rowCount) return res.status(404).json({ error: "Oyuncu bulunamadı." });
+
+    const result = await pool.query(
+      `INSERT INTO exland_competitive_stats(user_id,ec)
+       VALUES($1,$2)
+       ON CONFLICT(user_id) DO UPDATE
+       SET ec=exland_competitive_stats.ec + EXCLUDED.ec, updated_at=NOW()
+       RETURNING ec`,
+      [req.params.id, amount]
+    );
+    const ec = result.rows[0].ec;
+    res.json({ ok: true, ec, rank: competitiveRank(ec) });
+  } catch (error) {
+    next(error);
+  }
+});
 
 app.post("/api/logout", auth, async (req, res, next) => {
   try {
