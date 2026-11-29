@@ -13,16 +13,18 @@ const peers = new Map();
 const remoteAudios = new Map();
 const connectedPlayers = new Map();
 
-// EXLAND Competitive rütbeleri. Şimdilik görsel kademeler; EC eşikleri ayrıca tanımlanacak.
+// EXLAND Competitive rütbeleri ve sunucudan gelen EC ilerlemesi.
 const EXLAND_RANKS = [
-  { name: "Bronz", color: "#b8794d", icon: "https://www.svgrepo.com/show/547701/award.svg" },
-  { name: "Gümüş", color: "#c5d0dc", icon: "https://www.svgrepo.com/show/547698/award-and-badge.svg" },
-  { name: "Altın", color: "#f3c64e", icon: "https://www.svgrepo.com/show/547701/award.svg" },
-  { name: "Platin", color: "#75d6d0", icon: "https://www.svgrepo.com/show/547698/award-and-badge.svg" },
-  { name: "Elmas", color: "#70bfff", icon: "https://www.svgrepo.com/show/547701/award.svg" },
-  { name: "Usta", color: "#ad8cff", icon: "https://www.svgrepo.com/show/547698/award-and-badge.svg" },
-  { name: "Efsane", color: "#ff9d58", icon: "https://www.svgrepo.com/show/547701/award.svg" }
+  { name: "Bronz", min: 0, color: "#b8794d", icon: "https://www.svgrepo.com/show/547701/award.svg" },
+  { name: "Gümüş", min: 100, color: "#c5d0dc", icon: "https://www.svgrepo.com/show/547698/award-and-badge.svg" },
+  { name: "Altın", min: 250, color: "#f3c64e", icon: "https://www.svgrepo.com/show/547701/award.svg" },
+  { name: "Platin", min: 500, color: "#75d6d0", icon: "https://www.svgrepo.com/show/547698/award-and-badge.svg" },
+  { name: "Elmas", min: 850, color: "#70bfff", icon: "https://www.svgrepo.com/show/547701/award.svg" },
+  { name: "Usta", min: 1300, color: "#ad8cff", icon: "https://www.svgrepo.com/show/547698/award-and-badge.svg" },
+  { name: "Efsane", min: 1900, color: "#ff9d58", icon: "https://www.svgrepo.com/show/547701/award.svg" }
 ];
+
+let competitiveData = { ec: 0, rank: { name: "Bronz", min: 0, next: EXLAND_RANKS[1] } };
 
 function renderRanks() {
   const grid = $("#rankGrid");
@@ -31,7 +33,7 @@ function renderRanks() {
 
   EXLAND_RANKS.forEach((rank, index) => {
     const card = document.createElement("article");
-    card.className = "rank-card";
+    card.className = "rank-card" + (competitiveData.rank.name === rank.name ? " current" : "");
     card.style.setProperty("--rank-color", rank.color);
 
     const image = document.createElement("img");
@@ -44,12 +46,56 @@ function renderRanks() {
     const name = document.createElement("strong");
     name.textContent = rank.name;
 
-    const tier = document.createElement("small");
-    tier.textContent = "KADEME " + (index + 1);
+    const threshold = document.createElement("small");
+    threshold.textContent = rank.min.toLocaleString("tr-TR") + " EC";
 
-    card.append(image, name, tier);
+    const status = document.createElement("small");
+    status.textContent = competitiveData.rank.name === rank.name ? "MEVCUT RÜTBE" :
+      (competitiveData.ec >= rank.min ? "TAMAMLANDI" : "KİLİTLİ");
+
+    card.append(image, name, threshold, status);
     grid.appendChild(card);
   });
+
+  const current = EXLAND_RANKS.find(rank => rank.name === competitiveData.rank.name) || EXLAND_RANKS[0];
+  const label = $("#currentRankLabel");
+  if (label) {
+    label.textContent = current.name;
+    label.style.borderColor = current.color;
+    label.style.color = current.color;
+  }
+
+  const points = $("#ecPoints");
+  if (points) points.textContent = competitiveData.ec.toLocaleString("tr-TR") + " EC";
+
+  const next = competitiveData.rank.next;
+  const progress = $("#rankProgress");
+  const progressText = $("#rankProgressText");
+  if (next) {
+    const gained = Math.max(0, competitiveData.ec - current.min);
+    const needed = next.min - current.min;
+    const percent = Math.max(0, Math.min(100, (gained / needed) * 100));
+    if (progress) progress.style.width = percent + "%";
+    if (progressText) progressText.textContent =
+      (next.min - competitiveData.ec).toLocaleString("tr-TR") + " EC sonra " + next.name;
+  } else {
+    if (progress) progress.style.width = "100%";
+    if (progressText) progressText.textContent = "En yüksek rütbe: Efsane";
+  }
+}
+
+async function loadCompetitive() {
+  if (!token) return;
+  try {
+    const response = await fetch("/api/competitive", {
+      headers: { Authorization: "Bearer " + token }
+    });
+    if (!response.ok) throw new Error("EC bilgisi alınamadı.");
+    competitiveData = await response.json();
+    renderRanks();
+  } catch (error) {
+    console.warn("EXLAND Competitive:", error);
+  }
 }
 
 const ICE_CONFIG = {
