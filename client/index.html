@@ -108,7 +108,13 @@
           <span id="currentRankLabel" class="rank-current">Bronz</span>
         </div>
         <div id="rankGrid" class="rank-grid" aria-live="polite"></div>
-        <p class="rank-note">Rütbeler EC puanına göre belirlenir. Puan eşikleri dereceli sistem etkinleştirildiğinde ayarlanacaktır.</p>
+        <div class="ec-summary">
+          <span>Mevcut EC puanın</span>
+          <strong id="ecPoints">0 EC</strong>
+        </div>
+        <div class="rank-progress-track"><div id="rankProgress" class="rank-progress-fill"></div></div>
+        <p id="rankProgressText" class="rank-note">100 EC sonra Gümüş</p>
+        <p class="rank-note">EC puanın hesabında saklanır. Rütben puanına göre otomatik belirlenir.</p>
       </section>
 
       <button id="connect" type="button">SUNUCUYA BAĞLAN</button>
