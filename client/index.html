@@ -1,4 +1,3 @@
-
 <!DOCTYPE html>
 <html lang="tr">
 <head>
@@ -26,11 +25,28 @@
 <body>
   <header class="topbar">
     <h1>EXLAND</h1>
-    <span class="online-status">● MULTIPLAYER</span>
+    <span class="online-status">MULTIPLAYER</span>
   </header>
 
   <main>
-    <section id="creator" class="panel">
+    <section id="authPanel" class="panel">
+      <h2>EXLAND hesabına giriş yap</h2>
+
+      <label for="authUsername">Kullanıcı adı</label>
+      <input id="authUsername" maxlength="16" autocomplete="username">
+
+      <label for="authPassword">Şifre</label>
+      <input id="authPassword" type="password" autocomplete="current-password">
+
+      <div class="actions">
+        <button id="login" type="button">GİRİŞ YAP</button>
+        <button id="register" type="button">KAYIT OL</button>
+      </div>
+
+      <p id="authStatus" role="status"></p>
+    </section>
+
+    <section id="creator" class="panel" hidden>
       <h2>Karakterini oluştur</h2>
 
       <label for="gender">Karakter tipi</label>
@@ -73,7 +89,7 @@
       <select id="beard"></select>
 
       <div class="actions">
-        <button id="random" type="button">🎲 Rastgele</button>
+        <button id="random" type="button">Rastgele</button>
         <button id="save" type="button">DEVAM ET</button>
       </div>
     </section>
@@ -81,41 +97,33 @@
     <section id="lobby" class="panel" hidden>
       <h2>EXLAND Lobi</h2>
 
-      <label for="playerName">Oyuncu adı</label>
-      <input
-        id="playerName"
-        type="text"
-        minlength="3"
-        maxlength="16"
-        placeholder="Oyuncu adın"
-        autocomplete="off"
-      >
+      <p id="loggedUser"></p>
 
       <button id="connect" type="button">SUNUCUYA BAĞLAN</button>
+      <button id="logout" type="button">ÇIKIŞ YAP</button>
+
       <p id="connection" role="status" aria-live="polite">
         Henüz bağlanmadın.
       </p>
     </section>
 
-    <section id="gamePanel" class="panel">
+    <section id="gamePanel" class="panel" hidden>
       <h2>Oyun alanı</h2>
 
-      <div id="gameScene">
-        EXLAND OYUN ALANI
-      </div>
+      <div id="gameScene">EXLAND OYUN ALANI</div>
 
       <div class="game-controls">
-        <button id="fire" type="button">🔥 ATEŞ</button>
-        <button id="reload" type="button">ŞARJÖR ↻</button>
+        <button id="fire" type="button">ATEŞ</button>
+        <button id="reload" type="button">ŞARJÖR</button>
         <button id="crouch" type="button">ÇÖMEL</button>
-        <button id="door" type="button">🚪 KAPI</button>
+        <button id="door" type="button">KAPI</button>
       </div>
 
       <div class="voice-controls">
-        <button id="mic" type="button">🎙 MİKROFON KAPALI</button>
-        <button id="speaker" type="button">🔊 SES AÇIK</button>
+        <button id="mic" type="button">MİKROFON KAPALI</button>
+        <button id="speaker" type="button">SES AÇIK</button>
       </div>
     </section>
   </main>
 </body>
-</html>
+      </html>
