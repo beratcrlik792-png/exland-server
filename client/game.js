@@ -1,4 +1,3 @@
-
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 
@@ -24,7 +23,6 @@ import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 
   const game = {
     socket: null,
-
     scene: null,
     camera: null,
     renderer: null,
@@ -33,7 +31,6 @@ import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
     players: new Map(),
 
     keys: {},
-
     running: false,
     started: false,
 
@@ -45,144 +42,77 @@ import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
     cameraDistance: 7,
 
     lastSend: 0,
-
     clock: new THREE.Clock(),
 
     clips: {},
     crouching: false,
-
     localGender: "male"
   };
 
-  // --------------------------------------------------
-  // GLB YÜKLEME
-  // --------------------------------------------------
-
   function loadGLB(path) {
     return new Promise((resolve, reject) => {
-      loader.load(
-        path,
-        resolve,
-        undefined,
-        reject
-      );
+      loader.load(path, resolve, undefined, reject);
     });
   }
-
-  // --------------------------------------------------
-  // HARİCİ ANİMASYONLARI YÜKLE
-  // --------------------------------------------------
 
   async function loadAnimations() {
     for (const [name, file] of Object.entries(ANIMATION_FILES)) {
       try {
-        const gltf = await loadGLB(
-          ANIMATION_PATH + file
-        );
+        const gltf = await loadGLB(ANIMATION_PATH + file);
 
-        if (gltf.animations && gltf.animations.length > 0) {
+        if (gltf.animations?.length) {
           const clip = gltf.animations[0].clone();
-
           clip.name = name;
-
           game.clips[name] = clip;
-
-          console.log(
-            "[EXLAND] Animasyon yüklendi:",
-            name
-          );
-        } else {
-          console.warn(
-            "[EXLAND] Animasyon bulunamadı:",
-            file
-          );
         }
-
       } catch (error) {
-        console.error(
-          "[EXLAND] Animasyon yüklenemedi:",
-          file,
-          error
-        );
+        console.warn("Animasyon yüklenemedi:", file, error);
       }
     }
   }
 
-  // --------------------------------------------------
-  // KARAKTER MODELİ
-  // --------------------------------------------------
-
-  function loadModel(gender) {
-    const file = MODELS[gender] || MODELS.male;
-
-    return loadGLB(MODEL_PATH + file);
-  }
-
   function normalizeModel(model) {
     const box = new THREE.Box3().setFromObject(model);
-
     const size = box.getSize(new THREE.Vector3());
 
     if (size.y > 0) {
-      const scale = 1.8 / size.y;
-
-      model.scale.setScalar(scale);
+      model.scale.setScalar(1.8 / size.y);
     }
 
-    const scaledBox = new THREE.Box3().setFromObject(model);
-
-    const center = scaledBox.getCenter(
-      new THREE.Vector3()
-    );
+    const scaled = new THREE.Box3().setFromObject(model);
+    const center = scaled.getCenter(new THREE.Vector3());
 
     model.position.x -= center.x;
     model.position.z -= center.z;
-    model.position.y -= scaledBox.min.y;
+    model.position.y -= scaled.min.y;
   }
 
-  // --------------------------------------------------
-  // YEDEK KARAKTER
-  // --------------------------------------------------
-
-  function createFallbackPlayer(color) {
+  function createFallbackPlayer(color = 0x22c55e) {
     const group = new THREE.Group();
-
-    const material = new THREE.MeshStandardMaterial({
-      color: color
-    });
 
     const body = new THREE.Mesh(
       new THREE.BoxGeometry(0.8, 1.1, 0.45),
-      material
+      new THREE.MeshStandardMaterial({ color })
     );
 
     body.position.y = 1.05;
     body.castShadow = true;
-
     group.add(body);
 
     const head = new THREE.Mesh(
       new THREE.SphereGeometry(0.28, 20, 20),
-      new THREE.MeshStandardMaterial({
-        color: 0xffd2a6
-      })
+      new THREE.MeshStandardMaterial({ color: 0xffd2a6 })
     );
 
     head.position.y = 1.85;
-    head.castShadow = true;
-
     group.add(head);
 
     const legs = new THREE.Mesh(
       new THREE.BoxGeometry(0.65, 0.65, 0.4),
-      new THREE.MeshStandardMaterial({
-        color: 0x1e293b
-      })
+      new THREE.MeshStandardMaterial({ color: 0x1e293b })
     );
 
     legs.position.y = 0.35;
-    legs.castShadow = true;
-
     group.add(legs);
 
     group.userData.mixer = null;
@@ -192,19 +122,13 @@ import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
     return group;
   }
 
-  // --------------------------------------------------
-  // KARAKTER ANİMASYONLARINI HAZIRLA
-  // --------------------------------------------------
-
-  async function createAnimatedPlayer(
-    gender = "male",
-    color = 0xffffff
-  ) {
+  async function createAnimatedPlayer(gender = "male", color = 0xffffff) {
     try {
-      const gltf = await loadModel(gender);
+      const gltf = await loadGLB(
+        MODEL_PATH + (MODELS[gender] || MODELS.male)
+      );
 
       const model = gltf.scene;
-
       normalizeModel(model);
 
       model.traverse(object => {
@@ -215,66 +139,35 @@ import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
       });
 
       const wrapper = new THREE.Group();
-
       wrapper.add(model);
 
       const mixer = new THREE.AnimationMixer(model);
-
       const actions = {};
-
-      // Karakterin kendi animasyonları
 
       for (const clip of gltf.animations || []) {
         const key = clip.name.toLowerCase();
-
         actions[key] = mixer.clipAction(clip);
 
-        // Boş duruş
-        if (
-          /idle|stand|breath|wait|rest/.test(key)
-        ) {
-          if (!actions.idle) {
-            actions.idle = actions[key];
-          }
+        if (/idle|stand|breath|wait|rest/.test(key) && !actions.idle) {
+          actions.idle = actions[key];
         }
 
-        // Yürüme
-        if (
-          /walk/.test(key) &&
-          !/crouch/.test(key)
-        ) {
-          if (!actions.walk) {
-            actions.walk = actions[key];
-          }
+        if (/walk/.test(key) && !/crouch/.test(key) && !actions.walk) {
+          actions.walk = actions[key];
         }
 
-        // Koşma
-        if (
-          /run|jog|sprint/.test(key)
-        ) {
-          if (!actions.jog) {
-            actions.jog = actions[key];
-          }
+        if (/run|jog|sprint/.test(key) && !actions.jog) {
+          actions.jog = actions[key];
         }
 
-        // Çömelme
-        if (/crouch/.test(key)) {
-          if (!actions.crouch) {
-            actions.crouch = actions[key];
-          }
+        if (/crouch/.test(key) && !actions.crouch) {
+          actions.crouch = actions[key];
         }
 
-        // Darbe
-        if (
-          /hit|damage|knockback|hurt/.test(key)
-        ) {
-          if (!actions.knockback) {
-            actions.knockback = actions[key];
-          }
+        if (/hit|damage|knockback|hurt/.test(key) && !actions.knockback) {
+          actions.knockback = actions[key];
         }
       }
-
-      // Harici GLB animasyonları
 
       for (const [name, clip] of Object.entries(game.clips)) {
         actions[name] = mixer.clipAction(clip);
@@ -284,64 +177,31 @@ import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
       wrapper.userData.actions = actions;
       wrapper.userData.currentAction = null;
 
-      // İlk boş duruş animasyonu
-
       if (actions.idle) {
         actions.idle.play();
-
         wrapper.userData.currentAction = actions.idle;
       }
 
-      console.log(
-        "[EXLAND] Karakter yüklendi:",
-        gender
-      );
-
-      console.log(
-        "[EXLAND] Karakter animasyonları:",
-        Object.keys(actions)
-      );
-
       return wrapper;
-
     } catch (error) {
-      console.error(
-        "[EXLAND] Karakter yüklenemedi:",
-        error
-      );
-
+      console.error("Karakter yüklenemedi:", error);
       return createFallbackPlayer(color);
     }
   }
 
-  // --------------------------------------------------
-  // ANİMASYON OYNAT
-  // --------------------------------------------------
-
-  function playAnimation(
-    player,
-    name,
-    fade = 0.18
-  ) {
+  function playAnimation(player, name, fade = 0.18) {
     if (!player) return;
 
     const actions = player.userData.actions || {};
-
     const next = actions[name];
 
     if (!next) return;
 
     const current = player.userData.currentAction;
 
-    if (
-      current === next &&
-      next.isRunning()
-    ) {
-      return;
-    }
+    if (current === next && next.isRunning()) return;
 
     next.reset();
-
     next.enabled = true;
 
     if (name === "knockback") {
@@ -361,44 +221,22 @@ import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
     player.userData.currentAction = next;
   }
 
-  // --------------------------------------------------
-  // DÜNYAYI OLUŞTUR
-  // --------------------------------------------------
-
   function createWorld() {
     game.scene = new THREE.Scene();
-
     game.scene.background = new THREE.Color(0x101827);
+    game.scene.fog = new THREE.Fog(0x101827, 25, 100);
 
-    game.scene.fog = new THREE.Fog(
-      0x101827,
-      25,
-      100
-    );
-
-    game.camera = new THREE.PerspectiveCamera(
-      70,
-      1,
-      0.1,
-      500
-    );
+    game.camera = new THREE.PerspectiveCamera(70, 1, 0.1, 500);
 
     game.renderer = new THREE.WebGLRenderer({
       antialias: true,
       powerPreference: "high-performance"
     });
 
-    game.renderer.setPixelRatio(
-      Math.min(window.devicePixelRatio, 1.5)
-    );
-
+    game.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
     game.renderer.shadowMap.enabled = true;
 
-    game.renderer.shadowMap.type =
-      THREE.PCFSoftShadowMap;
-
     const container = document.createElement("div");
-
     container.id = "exland3D";
 
     container.style.cssText = `
@@ -413,21 +251,15 @@ import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
       touch-action:none;
     `;
 
-    const sceneElement =
-      document.querySelector("#gameScene");
+    const sceneElement = document.querySelector("#gameScene");
 
     if (sceneElement) {
-      sceneElement.insertAdjacentElement(
-        "afterend",
-        container
-      );
+      sceneElement.insertAdjacentElement("afterend", container);
     } else {
       document.body.appendChild(container);
     }
 
-    container.appendChild(
-      game.renderer.domElement
-    );
+    container.appendChild(game.renderer.domElement);
 
     game.renderer.domElement.style.cssText = `
       width:100%;
@@ -435,28 +267,12 @@ import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
       display:block;
     `;
 
-    // Işık
+    game.scene.add(new THREE.HemisphereLight(0xffffff, 0x334155, 2));
 
-    const ambient = new THREE.HemisphereLight(
-      0xffffff,
-      0x334155,
-      2
-    );
-
-    game.scene.add(ambient);
-
-    const sun = new THREE.DirectionalLight(
-      0xffffff,
-      2
-    );
-
+    const sun = new THREE.DirectionalLight(0xffffff, 2);
     sun.position.set(10, 20, 10);
-
     sun.castShadow = true;
-
     game.scene.add(sun);
-
-    // Zemin
 
     const floor = new THREE.Mesh(
       new THREE.PlaneGeometry(200, 200),
@@ -467,165 +283,85 @@ import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
     );
 
     floor.rotation.x = -Math.PI / 2;
-
     floor.receiveShadow = true;
-
     game.scene.add(floor);
 
-    // Izgara
-
-    const grid = new THREE.GridHelper(
-      200,
-      100,
-      0x64748b,
-      0x334155
-    );
-
+    const grid = new THREE.GridHelper(200, 100, 0x64748b, 0x334155);
     grid.position.y = 0.015;
-
     game.scene.add(grid);
 
-    // Geçici oyuncu
-
-    game.player = createFallbackPlayer(
-      0x22c55e
-    );
-
+    game.player = createFallbackPlayer();
     game.scene.add(game.player);
 
-    // Kamera
-
     setupCameraControls(container);
-
-    updateCamera();
-
-    resize();
-
-    window.addEventListener(
-      "resize",
-      resize
-    );
-
-    // Seçilen karakter cinsiyeti
 
     try {
       const saved = JSON.parse(
         localStorage.getItem("exland_character") || "null"
       );
 
-      game.localGender =
-        saved?.gender === "female"
-          ? "female"
-          : "male";
-
+      game.localGender = saved?.gender === "female" ? "female" : "male";
     } catch {
       game.localGender = "male";
     }
 
-    // Gerçek oyuncu modelini yükle
-
-    createAnimatedPlayer(
-      game.localGender,
-      0x22c55e
-    ).then(model => {
+    createAnimatedPlayer(game.localGender, 0x22c55e).then(model => {
       if (!game.running) return;
 
       const old = game.player;
 
-      model.position.set(
-        game.x,
-        0,
-        game.z
-      );
+      model.position.set(game.x, 0, game.z);
 
       game.scene.remove(old);
-
       game.scene.add(model);
 
       game.player = model;
-
       updateCamera();
     });
-  }
 
-  // --------------------------------------------------
-  // KAMERA KONTROLLERİ
-  // --------------------------------------------------
+    resize();
+    window.addEventListener("resize", resize);
+  }
 
   function setupCameraControls(container) {
     let dragging = false;
-
     let previousX = 0;
 
-    container.addEventListener(
-      "pointerdown",
-      event => {
-        dragging = true;
+    container.addEventListener("pointerdown", event => {
+      dragging = true;
+      previousX = event.clientX;
+      container.setPointerCapture(event.pointerId);
+    });
 
-        previousX = event.clientX;
+    container.addEventListener("pointermove", event => {
+      if (!dragging) return;
 
-        container.setPointerCapture(
-          event.pointerId
-        );
-      }
-    );
+      game.cameraAngle -= (event.clientX - previousX) * 0.006;
+      previousX = event.clientX;
+    });
 
-    container.addEventListener(
-      "pointermove",
-      event => {
-        if (!dragging) return;
+    container.addEventListener("pointerup", () => dragging = false);
+    container.addEventListener("pointercancel", () => dragging = false);
 
-        game.cameraAngle -=
-          (event.clientX - previousX) * 0.006;
-
-        previousX = event.clientX;
-      }
-    );
-
-    container.addEventListener(
-      "pointerup",
-      () => {
-        dragging = false;
-      }
-    );
-
-    container.addEventListener(
-      "pointercancel",
-      () => {
-        dragging = false;
-      }
-    );
-
-    container.addEventListener(
-      "wheel",
-      event => {
-        game.cameraDistance =
-          THREE.MathUtils.clamp(
-            game.cameraDistance +
-              event.deltaY * 0.005,
-            3,
-            15
-          );
-      },
-      { passive: true }
-    );
+    container.addEventListener("wheel", event => {
+      game.cameraDistance = THREE.MathUtils.clamp(
+        game.cameraDistance + event.deltaY * 0.005,
+        3,
+        15
+      );
+    }, { passive: true });
   }
 
   function updateCamera() {
     if (!game.camera || !game.player) return;
 
     const angle = game.cameraAngle;
-
     const distance = game.cameraDistance;
 
     game.camera.position.set(
-      game.player.position.x -
-        Math.sin(angle) * distance,
-
+      game.player.position.x - Math.sin(angle) * distance,
       4,
-
-      game.player.position.z -
-        Math.cos(angle) * distance
+      game.player.position.z - Math.cos(angle) * distance
     );
 
     game.camera.lookAt(
@@ -635,448 +371,195 @@ import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
     );
   }
 
-  // --------------------------------------------------
-  // DİĞER OYUNCULAR
-  // --------------------------------------------------
+  async function updateRemotePlayer(id, x, z) {
+    if (!game.scene || !id) return;
 
-  function updateRemotePlayer(name, x, z) {
-    if (!game.scene || !name) return;
-
-    let object = game.players.get(name);
+    let object = game.players.get(id);
 
     if (!object) {
-      object = createFallbackPlayer(
-        0xef4444
-      );
-
-      game.players.set(name, object);
-
+      object = createFallbackPlayer(0xef4444);
+      game.players.set(id, object);
       game.scene.add(object);
 
-      createAnimatedPlayer(
-        "male",
-        0xef4444
-      ).then(model => {
-        if (!game.players.has(name)) return;
+      const model = await createAnimatedPlayer("male", 0xef4444);
 
-        const old = game.players.get(name);
+      if (!game.players.has(id)) return;
 
-        model.position.copy(old.position);
+      const old = game.players.get(id);
+      model.position.copy(old.position);
 
-        game.scene.remove(old);
+      game.scene.remove(old);
+      game.scene.add(model);
 
-        game.scene.add(model);
-
-        game.players.set(name, model);
-      });
+      game.players.set(id, model);
+      object = model;
     }
 
-    object.position.set(
-      Number(x) || 0,
-      0,
-      Number(z) || 0
-    );
+    object.position.set(Number(x) || 0, 0, Number(z) || 0);
   }
 
-  // --------------------------------------------------
-  // SUNUCU BAĞLANTISI
-  // --------------------------------------------------
+  function removeRemotePlayer(id) {
+    const object = game.players.get(id);
 
-  function connect(socket) {
-    game.socket = socket;
-
-    socket.addEventListener(
-      "message",
-      event => {
-        let data;
-
-        try {
-          data = JSON.parse(event.data);
-        } catch {
-          return;
-        }
-
-        // Oyuncu listesi
-
-        if (data.type === "playerList") {
-          const names = new Set();
-
-          for (const player of data.players || []) {
-            names.add(player.name);
-
-            updateRemotePlayer(
-              player.name,
-              player.x,
-              player.y
-            );
-          }
-
-          for (const [name, object] of game.players) {
-            if (!names.has(name)) {
-              game.scene.remove(object);
-
-              game.players.delete(name);
-            }
-          }
-        }
-
-        // Oyuncu hareketi
-
-        if (data.type === "playerMoved") {
-          updateRemotePlayer(
-            data.name,
-            data.x,
-            data.y
-          );
-        }
-
-        // Oyuncu ayrıldı
-
-        if (data.type === "playerLeft") {
-          const object = game.players.get(
-            data.name
-          );
-
-          if (object) {
-            game.scene.remove(object);
-          }
-
-          game.players.delete(data.name);
-        }
-
-        // Darbe alındı
-
-        if (
-          data.type === "damage" ||
-          data.type === "playerDamaged"
-        ) {
-          playAnimation(
-            game.player,
-            "knockback"
-          );
-        }
-      }
-    );
+    if (object) {
+      game.scene?.remove(object);
+      game.players.delete(id);
+    }
   }
-
-  // --------------------------------------------------
-  // HAREKETİ SUNUCUYA GÖNDER
-  // --------------------------------------------------
 
   function sendPosition() {
-    if (
-      !game.socket ||
-      game.socket.readyState !== WebSocket.OPEN
-    ) {
-      return;
-    }
+    if (!game.socket || game.socket.readyState !== WebSocket.OPEN) return;
 
-    game.socket.send(
-      JSON.stringify({
-        type: "move",
-        x: game.x,
-        y: game.z,
-        z: 0
-      })
-    );
+    game.socket.send(JSON.stringify({
+      type: "move",
+      x: game.x,
+      y: 0,
+      z: game.z
+    }));
   }
-
-  // --------------------------------------------------
-  // KLAVYE VE ÇÖMELME
-  // --------------------------------------------------
 
   function setupKeyboard() {
-    window.addEventListener(
-      "keydown",
-      event => {
-        const key = event.key.toLowerCase();
+    window.addEventListener("keydown", event => {
+      const key = event.key.toLowerCase();
 
-        const movementKeys = [
-          "w",
-          "a",
-          "s",
-          "d",
-          "arrowup",
-          "arrowdown",
-          "arrowleft",
-          "arrowright",
-          "shift"
-        ];
+      const movementKeys = [
+        "w", "a", "s", "d",
+        "arrowup", "arrowdown",
+        "arrowleft", "arrowright",
+        "shift"
+      ];
 
-        if (movementKeys.includes(key)) {
-          event.preventDefault();
-
-          game.keys[key] = true;
-        }
+      if (movementKeys.includes(key)) {
+        event.preventDefault();
+        game.keys[key] = true;
       }
-    );
+    });
 
-    window.addEventListener(
-      "keyup",
-      event => {
-        game.keys[
-          event.key.toLowerCase()
-        ] = false;
-      }
-    );
+    window.addEventListener("keyup", event => {
+      game.keys[event.key.toLowerCase()] = false;
+    });
 
-    window.addEventListener(
-      "blur",
-      () => {
-        game.keys = {};
-      }
-    );
+    window.addEventListener("blur", () => {
+      game.keys = {};
+    });
 
-    // Çömelme butonu
+    const crouchButton = document.querySelector("#crouch");
 
-    const crouchButton =
-      document.querySelector("#crouch");
-
-    crouchButton?.addEventListener(
-      "click",
-      () => {
-        game.crouching = !game.crouching;
-
-        crouchButton.classList.toggle(
-          "muted",
-          game.crouching
-        );
-      }
-    );
+    crouchButton?.addEventListener("click", () => {
+      game.crouching = !game.crouching;
+      crouchButton.classList.toggle("muted", game.crouching);
+    });
   }
-
-  // --------------------------------------------------
-  // ANA OYUN DÖNGÜSÜ
-  // --------------------------------------------------
 
   function update() {
     if (!game.running) return;
 
     const moving =
-      game.keys.w ||
-      game.keys.a ||
-      game.keys.s ||
-      game.keys.d ||
-      game.keys.arrowup ||
-      game.keys.arrowdown ||
-      game.keys.arrowleft ||
-      game.keys.arrowright;
+      game.keys.w || game.keys.a ||
+      game.keys.s || game.keys.d ||
+      game.keys.arrowup || game.keys.arrowdown ||
+      game.keys.arrowleft || game.keys.arrowright;
 
-    const sprinting = game.keys.shift;
+    const sprinting = !!game.keys.shift;
 
     let speed = game.speed;
 
-    if (game.crouching) {
-      speed *= 0.5;
-    } else if (sprinting) {
-      speed *= 1.7;
-    }
+    if (game.crouching) speed *= 0.5;
+    else if (sprinting) speed *= 1.7;
 
-    // Hareket
+    if (game.keys.w || game.keys.arrowup) game.z -= speed;
+    if (game.keys.s || game.keys.arrowdown) game.z += speed;
+    if (game.keys.a || game.keys.arrowleft) game.x -= speed;
+    if (game.keys.d || game.keys.arrowright) game.x += speed;
 
-    if (
-      game.keys.w ||
-      game.keys.arrowup
-    ) {
-      game.z -= speed;
-    }
-
-    if (
-      game.keys.s ||
-      game.keys.arrowdown
-    ) {
-      game.z += speed;
-    }
-
-    if (
-      game.keys.a ||
-      game.keys.arrowleft
-    ) {
-      game.x -= speed;
-    }
-
-    if (
-      game.keys.d ||
-      game.keys.arrowright
-    ) {
-      game.x += speed;
-    }
-
-    game.x = THREE.MathUtils.clamp(
-      game.x,
-      -90,
-      90
-    );
-
-    game.z = THREE.MathUtils.clamp(
-      game.z,
-      -90,
-      90
-    );
-
-    // Animasyon ve zaman
+    game.x = THREE.MathUtils.clamp(game.x, -90, 90);
+    game.z = THREE.MathUtils.clamp(game.z, -90, 90);
 
     const delta = game.clock.getDelta();
 
     if (game.player) {
-      game.player.position.set(
-        game.x,
-        0,
-        game.z
-      );
+      game.player.position.set(game.x, 0, game.z);
 
       if (moving) {
-        let animation;
+        const animation = game.crouching
+          ? "crouch"
+          : sprinting ? "jog" : "walk";
 
-        if (game.crouching) {
-          animation = "crouch";
-        } else if (sprinting) {
-          animation = "jog";
-        } else {
-          animation = "walk";
-        }
-
-        playAnimation(
-          game.player,
-          animation
-        );
-
+        playAnimation(game.player, animation);
       } else {
-        playAnimation(
-          game.player,
-          "idle"
-        );
+        playAnimation(game.player, "idle");
       }
 
-      game.player.userData.mixer?.update(
-        delta
-      );
+      game.player.userData.mixer?.update(delta);
     }
-
-    // Diğer oyuncuların animasyonları
 
     for (const player of game.players.values()) {
       player.userData.mixer?.update(delta);
     }
 
-    // Sunucuya konum gönder
-
     const now = performance.now();
 
     if (now - game.lastSend > 50) {
       sendPosition();
-
       game.lastSend = now;
     }
 
-    // Kamerayı güncelle
-
     updateCamera();
 
-    // Görüntüyü çiz
-
-    game.renderer.render(
-      game.scene,
-      game.camera
-    );
+    game.renderer.render(game.scene, game.camera);
 
     requestAnimationFrame(update);
   }
 
-  // --------------------------------------------------
-  // EKRAN BOYUTU
-  // --------------------------------------------------
-
   function resize() {
-    const container =
-      document.querySelector("#exland3D");
+    const container = document.querySelector("#exland3D");
 
-    if (
-      !container ||
-      !game.camera ||
-      !game.renderer
-    ) {
-      return;
-    }
+    if (!container || !game.camera || !game.renderer) return;
 
-    game.camera.aspect =
-      container.clientWidth /
-      container.clientHeight;
+    const width = container.clientWidth;
+    const height = container.clientHeight;
 
+    if (!width || !height) return;
+
+    game.camera.aspect = width / height;
     game.camera.updateProjectionMatrix();
 
-    game.renderer.setSize(
-      container.clientWidth,
-      container.clientHeight
-    );
+    game.renderer.setSize(width, height);
   }
-
-  // --------------------------------------------------
-  // DARBE ANİMASYONU DIŞARIDAN ÇAĞIRMA
-  // --------------------------------------------------
-
-  function playHitAnimation() {
-    playAnimation(
-      game.player,
-      "knockback"
-    );
-  }
-
-  // --------------------------------------------------
-  // OYUNU BAŞLAT
-  // --------------------------------------------------
 
   async function start(socket) {
     if (game.started) {
-      if (socket) {
-        connect(socket);
-      }
-
+      connect(socket);
       return;
     }
 
     game.started = true;
 
-    console.log(
-      "[EXLAND] Animasyonlar yükleniyor..."
-    );
-
     await loadAnimations();
-
-    console.log(
-      "[EXLAND] Dünya oluşturuluyor..."
-    );
-
     createWorld();
-
-    if (socket) {
-      connect(socket);
-    }
-
+    connect(socket);
     setupKeyboard();
 
     game.running = true;
-
     game.clock.start();
 
     update();
-
-    console.log(
-      "[EXLAND] Oyun başlatıldı!"
-    );
   }
 
-  // --------------------------------------------------
-  // GLOBAL API
-  // --------------------------------------------------
+  function connect(socket) {
+    game.socket = socket;
+  }
+
+  function playHitAnimation() {
+    playAnimation(game.player, "knockback");
+  }
 
   window.ExlandGame = {
     start,
     connect,
     playAnimation,
-    playHitAnimation
+    playHitAnimation,
+    updateRemotePlayer,
+    removeRemotePlayer
   };
-
-  window.THREE = THREE;
-
 })();
