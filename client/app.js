@@ -1,6 +1,5 @@
-const SERVER_URL = "wss://exland-server-production.up.railway.app";
 
-const ICON_PATH = "/assets/hud/icons/";
+const SERVER_URL = "wss://exland-server-production.up.railway.app";
 
 let catalog = null;
 let socket = null;
@@ -8,9 +7,11 @@ let localStream = null;
 let muted = false;
 let speakerMuted = false;
 let myName = null;
+let connecting = false;
 
 const peers = new Map();
 const remoteAudios = new Map();
+const connectedPlayers = new Set();
 
 const ICE_CONFIG = {
   iceServers: [
@@ -21,80 +22,45 @@ const ICE_CONFIG = {
 
 const $ = selector => document.querySelector(selector);
 
-// SVG KONTROL İKONLARI
+const choice = {
+  outfit: 0,
+  pants: 0,
+  headwear: 0,
+  accessory: 0
+};
 
-function setControlIcon(button, iconFile, label, alt) {
-  if (!button) return;
+// --------------------------------------------------
+// DURUM VE KONTROL DÜĞMELERİ
+// --------------------------------------------------
 
-  const img = document.createElement("img");
-  img.src = ICON_PATH + iconFile;
-  img.alt = alt;
-  img.width = 24;
-  img.height = 24;
-  img.style.width = "24px";
-  img.style.height = "24px";
-  img.style.objectFit = "contain";
-  img.style.flexShrink = "0";
-
-  img.onerror = () => {
-    console.error("SVG yüklenemedi:", img.src);
-  };
-
-  const text = document.createElement("span");
-  text.textContent = label;
-
-  button.replaceChildren(img, text);
-  button.setAttribute("aria-label", label);
-  button.title = label;
+function setStatus(message) {
+  const element = $("#connection");
+  if (element) element.textContent = message;
 }
 
 function updateMicButton() {
   const button = $("#mic");
   if (!button) return;
 
-  if (!localStream || muted) {
-    setControlIcon(
-      button,
-      "mic-off.svg",
-      "MİKROFON KAPALI",
-      "Mikrofon kapalı"
-    );
-  } else {
-    setControlIcon(
-      button,
-      "mic.svg",
-      "MİKROFON AÇIK",
-      "Mikrofon açık"
-    );
-  }
+  const isOff = !localStream || muted;
 
-  button.classList.toggle("muted", !localStream || muted);
+  button.textContent = isOff ? "🎙️ MİKROFON KAPALI" : "🎙️ MİKROFON AÇIK";
+  button.classList.toggle("muted", isOff);
+  button.setAttribute("aria-label", isOff ? "Mikrofon kapalı" : "Mikrofon açık");
 }
 
 function updateSpeakerButton() {
   const button = $("#speaker");
   if (!button) return;
 
-  if (speakerMuted) {
-    setControlIcon(
-      button,
-      "volume-x.svg",
-      "SES KAPALI",
-      "Hoparlör kapalı"
-    );
-  } else {
-    setControlIcon(
-      button,
-      "volume-2.svg",
-      "SES AÇIK",
-      "Hoparlör açık"
-    );
-  }
-
+  button.textContent = speakerMuted ? "🔇 SES KAPALI" : "🔊 SES AÇIK";
   button.classList.toggle("muted", speakerMuted);
+  button.setAttribute("aria-label", speakerMuted ? "Hoparlör kapalı" : "Hoparlör açık");
 }
 
+// --------------------------------------------------
 // KARAKTER OLUŞTURUCU
+// --------------------------------------------------
 
 async function init() {
   updateMicButton();
@@ -102,7 +68,10 @@ async function init() {
 
   try {
     const response = await fetch("/assets/catalog/cosmetics.json");
-    if (!response.ok) throw new Error("Katalog yüklenemedi");
+
+    if (!response.ok) {
+      throw new Error("Katalog yüklenemedi: " + response.status);
+    }
 
     catalog = await response.json();
 
@@ -115,7 +84,7 @@ async function init() {
     fillSelect("beard", catalog.beards);
 
     document.querySelectorAll(".tab").forEach(button => {
-      button.onclick = () => {
+      button.addEventListener("click", () => {
         document.querySelectorAll(".tab, .pane").forEach(element => {
           element.classList.remove("active");
         });
@@ -124,12 +93,12 @@ async function init() {
 
         const pane = $("#" + button.dataset.tab);
         if (pane) pane.classList.add("active");
-      };
+      });
     });
 
     loadSaved();
   } catch (error) {
-    console.error(error);
+    console.error("Karakter sistemi:", error);
     setStatus("Karakter kataloğu yüklenemedi.");
   }
 }
@@ -149,7 +118,7 @@ function fill(id, items, key) {
     small.textContent = "ÜCRETSİZ";
     button.appendChild(small);
 
-    button.onclick = () => {
+    button.addEventListener("click", () => {
       choice[key] = index;
 
       root.querySelectorAll(".item").forEach(item => {
@@ -158,18 +127,11 @@ function fill(id, items, key) {
 
       button.classList.add("selected");
       save();
-    };
+    });
 
     root.appendChild(button);
   });
 }
-
-const choice = {
-  outfit: 0,
-  pants: 0,
-  headwear: 0,
-  accessory: 0
-};
 
 function fillSelect(id, items) {
   const select = $("#" + id);
@@ -184,7 +146,7 @@ function fillSelect(id, items) {
     select.appendChild(option);
   });
 
-  select.onchange = save;
+  select.addEventListener("change", save);
 }
 
 function save() {
@@ -194,23 +156,38 @@ function save() {
     gender: $("#gender")?.value || "",
     hair: $("#hair")?.value || "",
     beard: $("#beard")?.value || "",
-    outfit: catalog.outfits[choice.outfit],
-    pants: catalog.pants[choice.pants],
-    headwear: catalog.headwear[choice.headwear],
-    accessory: catalog.accessories[choice.accessory]
+    outfit: catalog.outfits?.[choice.outfit] || "",
+    pants: catalog.pants?.[choice.pants] || "",
+    headwear: catalog.headwear?.[choice.headwear] || "",
+    accessory: catalog.accessories?.[choice.accessory] || ""
   };
 
-  localStorage.setItem("exland_character", JSON.stringify(data));
+  try {
+    localStorage.setItem("exland_character", JSON.stringify(data));
+  } catch (error) {
+    console.warn("Karakter kaydedilemedi:", error);
+  }
 }
 
 function loadSaved() {
+  if (!catalog) return;
+
   try {
-    const data = JSON.parse(localStorage.getItem("exland_character"));
-    if (!data || !catalog) return;
+    const raw = localStorage.getItem("exland_character");
+    if (!raw) return;
+
+    const data = JSON.parse(raw);
+    if (!data || typeof data !== "object") return;
 
     ["gender", "hair", "beard"].forEach(key => {
       const element = $("#" + key);
-      if (element && data[key]) element.value = data[key];
+
+      if (
+        element &&
+        [...element.options].some(option => option.value === data[key])
+      ) {
+        element.value = data[key];
+      }
     });
 
     const groups = [
@@ -221,6 +198,8 @@ function loadSaved() {
     ];
 
     groups.forEach(([key, id, items]) => {
+      if (!Array.isArray(items)) return;
+
       const index = items.indexOf(data[key]);
       if (index < 0) return;
 
@@ -238,34 +217,48 @@ function loadSaved() {
 $("#random")?.addEventListener("click", () => {
   if (!catalog) return;
 
-  Object.keys(choice).forEach(key => {
-    const items = catalog[key === "accessory" ? "accessories" : key];
-    choice[key] = Math.floor(Math.random() * items.length);
+  const groups = [
+    ["outfit", "outfits"],
+    ["pants", "pants"],
+    ["headwear", "headwear"],
+    ["accessory", "accessories"]
+  ];
 
-    const id = key === "accessory" ? "accessories" : key;
+  groups.forEach(([key, id]) => {
+    const items = catalog[id];
+
+    if (!Array.isArray(items) || items.length === 0) return;
+
+    choice[key] = Math.floor(Math.random() * items.length);
 
     $("#" + id)?.querySelectorAll(".item").forEach((button, index) => {
       button.classList.toggle("selected", index === choice[key]);
     });
   });
 
+  const hair = $("#hair");
+  if (hair?.options.length) {
+    hair.selectedIndex = Math.floor(Math.random() * hair.options.length);
+  }
+
+  const beard = $("#beard");
+  if (beard?.options.length) {
+    beard.selectedIndex = Math.floor(Math.random() * beard.options.length);
+  }
+
   save();
 });
 
 $("#save")?.addEventListener("click", () => {
   save();
+
   if ($("#creator")) $("#creator").hidden = true;
   if ($("#lobby")) $("#lobby").hidden = false;
 });
 
-// DURUM MESAJI
-
-function setStatus(message) {
-  const element = $("#connection");
-  if (element) element.textContent = message;
-}
-
+// --------------------------------------------------
 // WEBRTC SES SİSTEMİ
+// --------------------------------------------------
 
 function sendSignal(target, signal) {
   if (!socket || socket.readyState !== WebSocket.OPEN) return;
@@ -277,8 +270,24 @@ function sendSignal(target, signal) {
   }));
 }
 
+function addLocalTracks(peer) {
+  if (!localStream) return;
+
+  const pc = peer.pc;
+
+  localStream.getAudioTracks().forEach(track => {
+    const exists = pc.getSenders().some(sender => sender.track === track);
+
+    if (!exists) {
+      pc.addTrack(track, localStream);
+    }
+  });
+}
+
 function createPeer(remoteName) {
-  if (peers.has(remoteName)) return peers.get(remoteName);
+  if (peers.has(remoteName)) {
+    return peers.get(remoteName);
+  }
 
   const pc = new RTCPeerConnection(ICE_CONFIG);
 
@@ -290,11 +299,7 @@ function createPeer(remoteName) {
 
   peers.set(remoteName, peer);
 
-  if (localStream) {
-    localStream.getTracks().forEach(track => {
-      pc.addTrack(track, localStream);
-    });
-  }
+  addLocalTracks(peer);
 
   pc.onicecandidate = event => {
     if (event.candidate) {
@@ -322,7 +327,7 @@ function createPeer(remoteName) {
     audio.muted = speakerMuted;
 
     audio.play().catch(() => {
-      setStatus("Diğer oyuncunun sesini duymak için sayfaya dokun.");
+      setStatus("Diğer oyuncunun sesini açmak için sayfaya dokun.");
     });
   };
 
@@ -345,12 +350,16 @@ function createPeer(remoteName) {
 async function startPeerConnection(remoteName) {
   if (!myName || !remoteName || remoteName === myName) return;
 
+  // İki oyuncudan yalnızca alfabetik olarak önce gelen teklif gönderir.
   if (myName.localeCompare(remoteName) > 0) return;
 
   const peer = createPeer(remoteName);
   const pc = peer.pc;
 
+  addLocalTracks(peer);
+
   if (!localStream || pc.signalingState !== "stable") return;
+  if (peer.makingOffer) return;
 
   try {
     peer.makingOffer = true;
@@ -369,7 +378,7 @@ async function startPeerConnection(remoteName) {
 }
 
 async function handleSignal(from, signal) {
-  if (!from || from === myName) return;
+  if (!from || from === myName || !signal) return;
 
   const peer = createPeer(from);
   const pc = peer.pc;
@@ -380,11 +389,14 @@ async function handleSignal(from, signal) {
 
       await pc.setRemoteDescription(description);
 
-      while (peer.candidates.length) {
-        await pc.addIceCandidate(peer.candidates.shift());
+      while (peer.candidates.length > 0) {
+        const candidate = peer.candidates.shift();
+        await pc.addIceCandidate(candidate);
       }
 
       if (description.type === "offer") {
+        addLocalTracks(peer);
+
         const answer = await pc.createAnswer();
         await pc.setLocalDescription(answer);
 
@@ -410,6 +422,8 @@ function removePeer(name) {
   const peer = peers.get(name);
 
   if (peer) {
+    peer.pc.ontrack = null;
+    peer.pc.onicecandidate = null;
     peer.pc.close();
     peers.delete(name);
   }
@@ -433,6 +447,12 @@ async function enableMicrophone() {
     });
 
     updateMicButton();
+    setStatus(muted ? "Mikrofon kapatıldı." : "Mikrofon açıldı.");
+    return;
+  }
+
+  if (!navigator.mediaDevices?.getUserMedia) {
+    setStatus("Bu tarayıcı mikrofon erişimini desteklemiyor.");
     return;
   }
 
@@ -449,54 +469,62 @@ async function enableMicrophone() {
     muted = false;
 
     for (const name of connectedPlayers) {
-      await startPeerConnection(name);
+      const peer = createPeer(name);
+      addLocalTracks(peer);
     }
 
-    for (const [name, peer] of peers) {
-      const pc = peer.pc;
-
-      const existingAudioSender = pc.getSenders().find(
-        sender => sender.track?.kind === "audio"
-      );
-
-      if (!existingAudioSender) {
-        localStream.getAudioTracks().forEach(track => {
-          pc.addTrack(track, localStream);
-        });
-
-        if (myName.localeCompare(name) < 0) {
-          await startPeerConnection(name);
-        }
-      }
+    for (const name of connectedPlayers) {
+      await startPeerConnection(name);
     }
 
     updateMicButton();
     setStatus("Mikrofon açık. Ses bağlantıları kuruluyor...");
   } catch (error) {
-    console.error(error);
+    console.error("Mikrofon hatası:", error);
+
+    localStream = null;
+    muted = false;
+
+    updateMicButton();
     setStatus("Mikrofon izni alınamadı. HTTPS ve mikrofon iznini kontrol et.");
   }
 }
 
-const connectedPlayers = new Set();
-
-// SUNUCU BAĞLANTISI
+// --------------------------------------------------
+// SUNUCU MESAJLARI
+// --------------------------------------------------
 
 function handleServerMessage(message) {
+  if (!message || !message.type) return;
+
   if (message.type === "welcome") {
-    myName = message.you.name;
-    setStatus("Bağlandı: " + myName);
+    myName = message.you?.name || null;
+    connecting = false;
+
+    setStatus(myName ? "Bağlandı: " + myName : "Sunucuya bağlandı.");
   }
 
   if (message.type === "error" || message.type === "voice-error") {
-    setStatus(message.message);
+    connecting = false;
+    setStatus(message.message || "Sunucu hatası.");
   }
 
   if (message.type === "playerList") {
+    const currentNames = new Set();
+
     for (const player of message.players || []) {
-      if (player.name !== myName) {
-        connectedPlayers.add(player.name);
-        startPeerConnection(player.name);
+      if (!player?.name || player.name === myName) continue;
+
+      currentNames.add(player.name);
+      connectedPlayers.add(player.name);
+      createPeer(player.name);
+      startPeerConnection(player.name);
+    }
+
+    for (const name of [...connectedPlayers]) {
+      if (!currentNames.has(name)) {
+        connectedPlayers.delete(name);
+        removePeer(name);
       }
     }
   }
@@ -504,6 +532,7 @@ function handleServerMessage(message) {
   if (message.type === "playerJoined") {
     if (message.name && message.name !== myName) {
       connectedPlayers.add(message.name);
+      createPeer(message.name);
       startPeerConnection(message.name);
     }
   }
@@ -518,38 +547,71 @@ function handleServerMessage(message) {
   }
 }
 
+// --------------------------------------------------
+// SUNUCU BAĞLANTISI
+// --------------------------------------------------
+
 function connectToServer(name) {
-  if (socket && socket.readyState !== WebSocket.CLOSED) {
-    setStatus("Zaten bağlanıyorsun veya bağlısın.");
+  if (connecting) {
+    setStatus("Bağlantı zaten deneniyor...");
     return;
   }
 
+  if (
+    socket &&
+    (
+      socket.readyState === WebSocket.OPEN ||
+      socket.readyState === WebSocket.CONNECTING
+    )
+  ) {
+    setStatus("Zaten bağlısın veya bağlanıyorsun.");
+    return;
+  }
+
+  connecting = true;
+  myName = null;
+
   setStatus("Sunucuya bağlanılıyor...");
 
-  socket = new WebSocket(SERVER_URL);
+  const newSocket = new WebSocket(SERVER_URL);
+  socket = newSocket;
 
-  socket.onopen = () => {
-    socket.send(JSON.stringify({
+  newSocket.onopen = () => {
+    if (socket !== newSocket) return;
+
+    newSocket.send(JSON.stringify({
       type: "join",
       name
     }));
 
-    window.ExlandGame?.start(socket);
+    window.ExlandGame?.start(newSocket);
   };
 
-  socket.onmessage = event => {
+  newSocket.onmessage = event => {
+    if (socket !== newSocket) return;
+
     try {
-      handleServerMessage(JSON.parse(event.data));
+      const message = JSON.parse(event.data);
+      handleServerMessage(message);
     } catch (error) {
       console.error("Sunucu mesajı okunamadı:", error);
     }
   };
 
-  socket.onerror = () => {
+  newSocket.onerror = () => {
+    if (socket !== newSocket) return;
+
+    connecting = false;
     setStatus("Sunucu bağlantı hatası.");
   };
 
-  socket.onclose = () => {
+  newSocket.onclose = () => {
+    if (socket !== newSocket) return;
+
+    connecting = false;
+    socket = null;
+    myName = null;
+
     setStatus("Sunucu bağlantısı kapandı.");
 
     for (const name of [...peers.keys()]) {
@@ -557,61 +619,59 @@ function connectToServer(name) {
     }
 
     connectedPlayers.clear();
-    myName = null;
+
+    if (localStream) {
+      localStream.getTracks().forEach(track => track.stop());
+      localStream = null;
+    }
+
+    muted = false;
+    updateMicButton();
   };
 }
 
 $("#connect")?.addEventListener("click", () => {
-  const name = $("#playerName")?.value.trim();
+  const name = $("#playerName")?.value.trim() || "";
 
-  if (!name) {
-    setStatus("Önce oyuncu adı gir.");
+  if (!/^[a-zA-Z0-9_]{3,16}$/.test(name)) {
+    setStatus("Oyuncu adı 3–16 karakter olmalı. Harf, sayı ve _ kullan.");
     return;
   }
 
   connectToServer(name);
 });
 
+// --------------------------------------------------
 // OYUN DÜĞMELERİ
+// --------------------------------------------------
 
 $("#fire")?.addEventListener("click", () => {
-  if (socket?.readyState === WebSocket.OPEN) {
-    socket.send(JSON.stringify({ type: "shoot" }));
+  if (!socket || socket.readyState !== WebSocket.OPEN) {
+    setStatus("Ateş etmek için önce sunucuya bağlan.");
+    return;
   }
 
-  if ($("#gameScene")) {
-    $("#gameScene").textContent = "ATEŞ!";
-  }
+  socket.send(JSON.stringify({
+    type: "shoot"
+  }));
 });
 
 $("#reload")?.addEventListener("click", () => {
-  const button = $("#reload");
-  button.textContent = "ŞARJÖR DOLDURULUYOR...";
-
-  setTimeout(() => {
-    button.textContent = "ŞARJÖR ↻";
-  }, 1000);
+  setStatus("Şarjör sistemi henüz sunucuya eklenmedi.");
 });
 
-$("#crouch")?.addEventListener("click", () => {
-  $("#crouch")?.classList.toggle("muted");
-});
+// Crouch düğmesinin tıklama olayı game.js tarafından yönetiliyor.
+// Burada ikinci bir click listener eklemiyoruz.
 
 $("#door")?.addEventListener("click", () => {
-  if (!$("#gameScene")) return;
-
-  $("#gameScene").textContent = "KAPI AÇILDI";
-
-  setTimeout(() => {
-    $("#gameScene").textContent = "OYUN ALANI";
-  }, 900);
+  setStatus("Kapı etkileşimi henüz oyuna eklenmedi.");
 });
 
-// MİKROFON
+// --------------------------------------------------
+// MİKROFON VE HOPARLÖR
+// --------------------------------------------------
 
 $("#mic")?.addEventListener("click", enableMicrophone);
-
-// HOPARLÖR
 
 $("#speaker")?.addEventListener("click", () => {
   speakerMuted = !speakerMuted;
@@ -621,8 +681,11 @@ $("#speaker")?.addEventListener("click", () => {
   });
 
   updateSpeakerButton();
+  setStatus(speakerMuted ? "Diğer oyuncuların sesi kapatıldı." : "Diğer oyuncuların sesi açıldı.");
 });
 
+// --------------------------------------------------
 // BAŞLAT
+// --------------------------------------------------
 
 init();
