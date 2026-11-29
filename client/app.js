@@ -13,6 +13,45 @@ const peers = new Map();
 const remoteAudios = new Map();
 const connectedPlayers = new Map();
 
+// EXLAND Competitive rütbeleri. Şimdilik görsel kademeler; EC eşikleri ayrıca tanımlanacak.
+const EXLAND_RANKS = [
+  { name: "Bronz", color: "#b8794d", icon: "https://www.svgrepo.com/show/547701/award.svg" },
+  { name: "Gümüş", color: "#c5d0dc", icon: "https://www.svgrepo.com/show/547698/award-and-badge.svg" },
+  { name: "Altın", color: "#f3c64e", icon: "https://www.svgrepo.com/show/547701/award.svg" },
+  { name: "Platin", color: "#75d6d0", icon: "https://www.svgrepo.com/show/547698/award-and-badge.svg" },
+  { name: "Elmas", color: "#70bfff", icon: "https://www.svgrepo.com/show/547701/award.svg" },
+  { name: "Usta", color: "#ad8cff", icon: "https://www.svgrepo.com/show/547698/award-and-badge.svg" },
+  { name: "Efsane", color: "#ff9d58", icon: "https://www.svgrepo.com/show/547701/award.svg" }
+];
+
+function renderRanks() {
+  const grid = $("#rankGrid");
+  if (!grid) return;
+  grid.replaceChildren();
+
+  EXLAND_RANKS.forEach((rank, index) => {
+    const card = document.createElement("article");
+    card.className = "rank-card";
+    card.style.setProperty("--rank-color", rank.color);
+
+    const image = document.createElement("img");
+    image.className = "rank-icon";
+    image.src = rank.icon;
+    image.alt = rank.name + " rütbe arması";
+    image.loading = "lazy";
+    image.referrerPolicy = "no-referrer";
+
+    const name = document.createElement("strong");
+    name.textContent = rank.name;
+
+    const tier = document.createElement("small");
+    tier.textContent = "KADEME " + (index + 1);
+
+    card.append(image, name, tier);
+    grid.appendChild(card);
+  });
+}
+
 const ICE_CONFIG = {
   iceServers: [
     { urls: "stun:stun.l.google.com:19302" },
@@ -645,7 +684,7 @@ function disconnect() {
   connecting = false;
 }
 
-$("#connect")?.addEventListener("click", connectToServer);
+$("#connect")?.addEventListener("click", connectToServer);\nrenderRanks();
 
 // OYUN DÜĞMELERİ
 
