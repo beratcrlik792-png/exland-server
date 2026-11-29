@@ -1,17 +1,17 @@
+const SERVER_URL = "wss://exland-server-production.up.railway.app/ws";
 
-const SERVER_URL = "wss://exland-server-production.up.railway.app";
-
-let catalog = null;
+let token = localStorage.getItem("exland_token");
 let socket = null;
+let currentUser = null;
 let localStream = null;
 let muted = false;
 let speakerMuted = false;
-let myName = null;
 let connecting = false;
+let catalog = null;
 
 const peers = new Map();
 const remoteAudios = new Map();
-const connectedPlayers = new Set();
+const connectedPlayers = new Map();
 
 const ICE_CONFIG = {
   iceServers: [
@@ -29,49 +29,149 @@ const choice = {
   accessory: 0
 };
 
-// --------------------------------------------------
-// DURUM VE KONTROL DÜĞMELERİ
-// --------------------------------------------------
-
 function setStatus(message) {
-  const element = $("#connection");
-  if (element) element.textContent = message;
+  const el = $("#connection");
+  if (el) el.textContent = message;
+}
+
+function setAuthStatus(message) {
+  const el = $("#authStatus");
+  if (el) el.textContent = message;
+}
+
+function showPanel(id) {
+  ["authPanel", "creator", "lobby", "gamePanel"].forEach(name => {
+    const el = $("#" + name);
+    if (el) el.hidden = name !== id;
+  });
 }
 
 function updateMicButton() {
   const button = $("#mic");
   if (!button) return;
 
-  const isOff = !localStream || muted;
-
-  button.textContent = isOff ? "🎙️ MİKROFON KAPALI" : "🎙️ MİKROFON AÇIK";
-  button.classList.toggle("muted", isOff);
-  button.setAttribute("aria-label", isOff ? "Mikrofon kapalı" : "Mikrofon açık");
+  const off = !localStream || muted;
+  button.textContent = off ? "MİKROFON KAPALI" : "MİKROFON AÇIK";
+  button.classList.toggle("muted", off);
 }
 
 function updateSpeakerButton() {
   const button = $("#speaker");
   if (!button) return;
 
-  button.textContent = speakerMuted ? "🔇 SES KAPALI" : "🔊 SES AÇIK";
+  button.textContent = speakerMuted ? "SES KAPALI" : "SES AÇIK";
   button.classList.toggle("muted", speakerMuted);
-  button.setAttribute("aria-label", speakerMuted ? "Hoparlör kapalı" : "Hoparlör açık");
 }
 
-// --------------------------------------------------
+// AUTH
+
+async function authRequest(endpoint) {
+  const username = $("#authUsername")?.value.trim() || "";
+  const password = $("#authPassword")?.value || "";
+
+  if (!/^[A-Za-z0-9_]{3,16}$/.test(username)) {
+    setAuthStatus("Kullanıcı adı 3-16 karakter olmalı.");
+    return;
+  }
+
+  if (password.length < 8) {
+    setAuthStatus("Şifre en az 8 karakter olmalı.");
+    return;
+  }
+
+  try {
+    setAuthStatus("İşlem yapılıyor...");
+
+    const response = await fetch("/api/" + endpoint, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username, password })
+    });
+
+    const data = await response.json();
+
+    if (!response.ok) {
+      throw new Error(data.error || "İşlem başarısız.");
+    }
+
+    token = data.token;
+    currentUser = data.user;
+
+    localStorage.setItem("exland_token", token);
+
+    afterLogin();
+  } catch (error) {
+    setAuthStatus(error.message);
+  }
+}
+
+$("#login")?.addEventListener("click", () => authRequest("login"));
+$("#register")?.addEventListener("click", () => authRequest("register"));
+
+async function checkSession() {
+  if (!token) {
+    showPanel("authPanel");
+    return;
+  }
+
+  try {
+    const response = await fetch("/api/me", {
+      headers: { Authorization: "Bearer " + token }
+    });
+
+    if (!response.ok) throw new Error("Oturum geçersiz.");
+
+    const data = await response.json();
+    currentUser = data.user;
+
+    afterLogin();
+  } catch {
+    localStorage.removeItem("exland_token");
+    token = null;
+    showPanel("authPanel");
+  }
+}
+
+function afterLogin() {
+  $("#loggedUser").textContent = "Oyuncu: " + currentUser.username;
+
+  try {
+    const saved = localStorage.getItem("exland_character");
+
+    if (saved) {
+      showPanel("lobby");
+    } else {
+      showPanel("creator");
+    }
+  } catch {
+    showPanel("creator");
+  }
+}
+
+$("#logout")?.addEventListener("click", async () => {
+  if (token) {
+    try {
+      await fetch("/api/logout", {
+        method: "POST",
+        headers: { Authorization: "Bearer " + token }
+      });
+    } catch {}
+  }
+
+  disconnect();
+  localStorage.removeItem("exland_token");
+  token = null;
+  currentUser = null;
+  showPanel("authPanel");
+});
+
 // KARAKTER OLUŞTURUCU
-// --------------------------------------------------
 
-async function init() {
-  updateMicButton();
-  updateSpeakerButton();
-
+async function initCreator() {
   try {
     const response = await fetch("/assets/catalog/cosmetics.json");
 
-    if (!response.ok) {
-      throw new Error("Katalog yüklenemedi: " + response.status);
-    }
+    if (!response.ok) throw new Error("Katalog bulunamadı.");
 
     catalog = await response.json();
 
@@ -83,50 +183,42 @@ async function init() {
     fillSelect("hair", catalog.hair);
     fillSelect("beard", catalog.beards);
 
-    document.querySelectorAll(".tab").forEach(button => {
-      button.addEventListener("click", () => {
-        document.querySelectorAll(".tab, .pane").forEach(element => {
-          element.classList.remove("active");
-        });
-
-        button.classList.add("active");
-
-        const pane = $("#" + button.dataset.tab);
-        if (pane) pane.classList.add("active");
-      });
-    });
-
     loadSaved();
   } catch (error) {
-    console.error("Karakter sistemi:", error);
-    setStatus("Karakter kataloğu yüklenemedi.");
+    console.warn("Karakter kataloğu:", error);
   }
+
+  document.querySelectorAll(".tab").forEach(button => {
+    button.addEventListener("click", () => {
+      document.querySelectorAll(".tab, .pane").forEach(el => {
+        el.classList.remove("active");
+      });
+
+      button.classList.add("active");
+      $("#" + button.dataset.tab)?.classList.add("active");
+    });
+  });
 }
 
 function fill(id, items, key) {
   const root = $("#" + id);
   if (!root || !Array.isArray(items)) return;
 
-  root.innerHTML = "";
+  root.replaceChildren();
 
   items.forEach((name, index) => {
     const button = document.createElement("button");
     button.className = "item" + (index === 0 ? " selected" : "");
     button.textContent = name;
 
-    const small = document.createElement("small");
-    small.textContent = "ÜCRETSİZ";
-    button.appendChild(small);
-
     button.addEventListener("click", () => {
       choice[key] = index;
 
-      root.querySelectorAll(".item").forEach(item => {
-        item.classList.remove("selected");
+      root.querySelectorAll(".item").forEach((el, i) => {
+        el.classList.toggle("selected", i === index);
       });
 
-      button.classList.add("selected");
-      save();
+      saveCharacter();
     });
 
     root.appendChild(button);
@@ -137,7 +229,7 @@ function fillSelect(id, items) {
   const select = $("#" + id);
   if (!select || !Array.isArray(items)) return;
 
-  select.innerHTML = "";
+  select.replaceChildren();
 
   items.forEach(value => {
     const option = document.createElement("option");
@@ -146,14 +238,14 @@ function fillSelect(id, items) {
     select.appendChild(option);
   });
 
-  select.addEventListener("change", save);
+  select.addEventListener("change", saveCharacter);
 }
 
-function save() {
+function saveCharacter() {
   if (!catalog) return;
 
   const data = {
-    gender: $("#gender")?.value || "",
+    gender: $("#gender")?.value || "male",
     hair: $("#hair")?.value || "",
     beard: $("#beard")?.value || "",
     outfit: catalog.outfits?.[choice.outfit] || "",
@@ -162,31 +254,20 @@ function save() {
     accessory: catalog.accessories?.[choice.accessory] || ""
   };
 
-  try {
-    localStorage.setItem("exland_character", JSON.stringify(data));
-  } catch (error) {
-    console.warn("Karakter kaydedilemedi:", error);
-  }
+  localStorage.setItem("exland_character", JSON.stringify(data));
 }
 
 function loadSaved() {
   if (!catalog) return;
 
   try {
-    const raw = localStorage.getItem("exland_character");
-    if (!raw) return;
-
-    const data = JSON.parse(raw);
-    if (!data || typeof data !== "object") return;
+    const data = JSON.parse(localStorage.getItem("exland_character") || "null");
+    if (!data) return;
 
     ["gender", "hair", "beard"].forEach(key => {
-      const element = $("#" + key);
-
-      if (
-        element &&
-        [...element.options].some(option => option.value === data[key])
-      ) {
-        element.value = data[key];
+      const el = $("#" + key);
+      if (el && [...el.options].some(option => option.value === data[key])) {
+        el.value = data[key];
       }
     });
 
@@ -210,199 +291,145 @@ function loadSaved() {
       });
     });
   } catch (error) {
-    console.warn("Karakter kaydı okunamadı:", error);
+    console.warn(error);
   }
 }
 
 $("#random")?.addEventListener("click", () => {
   if (!catalog) return;
 
-  const groups = [
+  [
     ["outfit", "outfits"],
     ["pants", "pants"],
     ["headwear", "headwear"],
     ["accessory", "accessories"]
-  ];
-
-  groups.forEach(([key, id]) => {
+  ].forEach(([key, id]) => {
     const items = catalog[id];
-
-    if (!Array.isArray(items) || items.length === 0) return;
+    if (!Array.isArray(items) || !items.length) return;
 
     choice[key] = Math.floor(Math.random() * items.length);
 
-    $("#" + id)?.querySelectorAll(".item").forEach((button, index) => {
-      button.classList.toggle("selected", index === choice[key]);
+    $("#" + id)?.querySelectorAll(".item").forEach((button, i) => {
+      button.classList.toggle("selected", i === choice[key]);
     });
   });
 
-  const hair = $("#hair");
-  if (hair?.options.length) {
-    hair.selectedIndex = Math.floor(Math.random() * hair.options.length);
-  }
+  ["hair", "beard"].forEach(id => {
+    const el = $("#" + id);
+    if (el?.options.length) {
+      el.selectedIndex = Math.floor(Math.random() * el.options.length);
+    }
+  });
 
-  const beard = $("#beard");
-  if (beard?.options.length) {
-    beard.selectedIndex = Math.floor(Math.random() * beard.options.length);
-  }
-
-  save();
+  saveCharacter();
 });
 
 $("#save")?.addEventListener("click", () => {
-  save();
-
-  if ($("#creator")) $("#creator").hidden = true;
-  if ($("#lobby")) $("#lobby").hidden = false;
+  saveCharacter();
+  showPanel("lobby");
 });
 
-// --------------------------------------------------
-// WEBRTC SES SİSTEMİ
-// --------------------------------------------------
+// WEBRTC
 
-function sendSignal(target, signal) {
+function sendSignal(to, signal) {
   if (!socket || socket.readyState !== WebSocket.OPEN) return;
 
   socket.send(JSON.stringify({
     type: "webrtc-signal",
-    target,
+    to,
     signal
   }));
 }
 
-function addLocalTracks(peer) {
-  if (!localStream) return;
-
-  const pc = peer.pc;
-
-  localStream.getAudioTracks().forEach(track => {
-    const exists = pc.getSenders().some(sender => sender.track === track);
-
-    if (!exists) {
-      pc.addTrack(track, localStream);
-    }
-  });
-}
-
-function createPeer(remoteName) {
-  if (peers.has(remoteName)) {
-    return peers.get(remoteName);
-  }
+function createPeer(id) {
+  if (peers.has(id)) return peers.get(id);
 
   const pc = new RTCPeerConnection(ICE_CONFIG);
+  const peer = { pc, candidates: [] };
 
-  const peer = {
-    pc,
-    candidates: [],
-    makingOffer: false
-  };
+  peers.set(id, peer);
 
-  peers.set(remoteName, peer);
-
-  addLocalTracks(peer);
+  if (localStream) {
+    localStream.getTracks().forEach(track => {
+      pc.addTrack(track, localStream);
+    });
+  }
 
   pc.onicecandidate = event => {
     if (event.candidate) {
-      sendSignal(remoteName, {
-        candidate: event.candidate
-      });
+      sendSignal(id, { candidate: event.candidate });
     }
   };
 
   pc.ontrack = event => {
-    let audio = remoteAudios.get(remoteName);
+    let audio = remoteAudios.get(id);
 
     if (!audio) {
       audio = document.createElement("audio");
       audio.autoplay = true;
       audio.playsInline = true;
-      audio.className = "remote-voice";
-      audio.dataset.player = remoteName;
-
+      audio.muted = speakerMuted;
       document.body.appendChild(audio);
-      remoteAudios.set(remoteName, audio);
+      remoteAudios.set(id, audio);
     }
 
     audio.srcObject = event.streams[0];
-    audio.muted = speakerMuted;
-
-    audio.play().catch(() => {
-      setStatus("Diğer oyuncunun sesini açmak için sayfaya dokun.");
-    });
+    audio.play().catch(() => {});
   };
 
   pc.onconnectionstatechange = () => {
-    if (pc.connectionState === "connected") {
-      setStatus("Ses bağlantısı kuruldu: " + remoteName);
-    }
-
-    if (
-      pc.connectionState === "failed" ||
-      pc.connectionState === "closed"
-    ) {
-      removePeer(remoteName);
+    if (["failed", "closed"].includes(pc.connectionState)) {
+      removePeer(id);
     }
   };
 
   return peer;
 }
 
-async function startPeerConnection(remoteName) {
-  if (!myName || !remoteName || remoteName === myName) return;
+async function startPeer(id) {
+  if (!localStream || !currentUser || id === currentUser.id) return;
 
-  // İki oyuncudan yalnızca alfabetik olarak önce gelen teklif gönderir.
-  if (myName.localeCompare(remoteName) > 0) return;
-
-  const peer = createPeer(remoteName);
+  const peer = createPeer(id);
   const pc = peer.pc;
 
-  addLocalTracks(peer);
-
-  if (!localStream || pc.signalingState !== "stable") return;
-  if (peer.makingOffer) return;
+  // Sadece ID'si alfabetik olarak küçük olan teklif başlatır.
+  if (currentUser.id.localeCompare(id) > 0) return;
+  if (pc.signalingState !== "stable") return;
 
   try {
-    peer.makingOffer = true;
-
     const offer = await pc.createOffer();
     await pc.setLocalDescription(offer);
-
-    sendSignal(remoteName, {
-      description: pc.localDescription
-    });
+    sendSignal(id, { description: pc.localDescription });
   } catch (error) {
     console.error("WebRTC teklif hatası:", error);
-  } finally {
-    peer.makingOffer = false;
   }
 }
 
 async function handleSignal(from, signal) {
-  if (!from || from === myName || !signal) return;
+  if (!from || !signal || from === currentUser?.id) return;
 
   const peer = createPeer(from);
   const pc = peer.pc;
 
   try {
     if (signal.description) {
-      const description = signal.description;
+      await pc.setRemoteDescription(signal.description);
 
-      await pc.setRemoteDescription(description);
-
-      while (peer.candidates.length > 0) {
-        const candidate = peer.candidates.shift();
-        await pc.addIceCandidate(candidate);
+      while (peer.candidates.length) {
+        await pc.addIceCandidate(peer.candidates.shift());
       }
 
-      if (description.type === "offer") {
-        addLocalTracks(peer);
+      if (signal.description.type === "offer") {
+        if (localStream) {
+          localStream.getTracks().forEach(track => {
+            pc.addTrack(track, localStream);
+          });
+        }
 
         const answer = await pc.createAnswer();
         await pc.setLocalDescription(answer);
 
-        sendSignal(from, {
-          description: pc.localDescription
-        });
+        sendSignal(from, { description: pc.localDescription });
       }
     }
 
@@ -418,23 +445,20 @@ async function handleSignal(from, signal) {
   }
 }
 
-function removePeer(name) {
-  const peer = peers.get(name);
+function removePeer(id) {
+  const peer = peers.get(id);
 
   if (peer) {
-    peer.pc.ontrack = null;
-    peer.pc.onicecandidate = null;
     peer.pc.close();
-    peers.delete(name);
+    peers.delete(id);
   }
 
-  const audio = remoteAudios.get(name);
+  const audio = remoteAudios.get(id);
 
   if (audio) {
-    audio.pause();
     audio.srcObject = null;
     audio.remove();
-    remoteAudios.delete(name);
+    remoteAudios.delete(id);
   }
 }
 
@@ -447,12 +471,6 @@ async function enableMicrophone() {
     });
 
     updateMicButton();
-    setStatus(muted ? "Mikrofon kapatıldı." : "Mikrofon açıldı.");
-    return;
-  }
-
-  if (!navigator.mediaDevices?.getUserMedia) {
-    setStatus("Bu tarayıcı mikrofon erişimini desteklemiyor.");
     return;
   }
 
@@ -468,157 +486,139 @@ async function enableMicrophone() {
 
     muted = false;
 
-    for (const name of connectedPlayers) {
-      const peer = createPeer(name);
-      addLocalTracks(peer);
-    }
-
-    for (const name of connectedPlayers) {
-      await startPeerConnection(name);
+    for (const id of connectedPlayers.keys()) {
+      await startPeer(id);
     }
 
     updateMicButton();
-    setStatus("Mikrofon açık. Ses bağlantıları kuruluyor...");
+    setStatus("Mikrofon açıldı.");
   } catch (error) {
-    console.error("Mikrofon hatası:", error);
-
-    localStream = null;
-    muted = false;
-
-    updateMicButton();
-    setStatus("Mikrofon izni alınamadı. HTTPS ve mikrofon iznini kontrol et.");
+    setStatus("Mikrofon izni alınamadı.");
+    console.error(error);
   }
 }
 
-// --------------------------------------------------
 // SUNUCU MESAJLARI
-// --------------------------------------------------
 
 function handleServerMessage(message) {
-  if (!message || !message.type) return;
+  if (message.type === "authenticated") {
+    socket.send(JSON.stringify({ type: "join" }));
+    return;
+  }
 
   if (message.type === "welcome") {
-    myName = message.you?.name || null;
     connecting = false;
 
-    setStatus(myName ? "Bağlandı: " + myName : "Sunucuya bağlandı.");
-  }
+    showPanel("gamePanel");
+    setStatus("Sunucuya bağlandın: " + currentUser.username);
 
-  if (message.type === "error" || message.type === "voice-error") {
-    connecting = false;
-    setStatus(message.message || "Sunucu hatası.");
-  }
-
-  if (message.type === "playerList") {
-    const currentNames = new Set();
+    window.ExlandGame?.start(socket);
 
     for (const player of message.players || []) {
-      if (!player?.name || player.name === myName) continue;
-
-      currentNames.add(player.name);
-      connectedPlayers.add(player.name);
-      createPeer(player.name);
-      startPeerConnection(player.name);
-    }
-
-    for (const name of [...connectedPlayers]) {
-      if (!currentNames.has(name)) {
-        connectedPlayers.delete(name);
-        removePeer(name);
+      if (player.id !== currentUser.id) {
+        connectedPlayers.set(player.id, player);
+        window.ExlandGame?.updateRemotePlayer(
+          player.id,
+          player.x,
+          player.z
+        );
       }
     }
+
+    return;
   }
 
   if (message.type === "playerJoined") {
-    if (message.name && message.name !== myName) {
-      connectedPlayers.add(message.name);
-      createPeer(message.name);
-      startPeerConnection(message.name);
+    const player = message.player;
+
+    if (player?.id && player.id !== currentUser.id) {
+      connectedPlayers.set(player.id, player);
+      window.ExlandGame?.updateRemotePlayer(
+        player.id,
+        player.x,
+        player.z
+      );
     }
+
+    return;
+  }
+
+  if (message.type === "playerMoved") {
+    const player = message.player;
+
+    if (player?.id) {
+      window.ExlandGame?.updateRemotePlayer(
+        player.id,
+        player.x,
+        player.z
+      );
+    }
+
+    return;
   }
 
   if (message.type === "playerLeft") {
-    connectedPlayers.delete(message.name);
-    removePeer(message.name);
+    connectedPlayers.delete(message.id);
+    removePeer(message.id);
+    window.ExlandGame?.removeRemotePlayer(message.id);
+    return;
   }
 
   if (message.type === "webrtc-signal") {
     handleSignal(message.from, message.signal);
-  }
-}
-
-// --------------------------------------------------
-// SUNUCU BAĞLANTISI
-// --------------------------------------------------
-
-function connectToServer(name) {
-  if (connecting) {
-    setStatus("Bağlantı zaten deneniyor...");
     return;
   }
 
-  if (
-    socket &&
-    (
-      socket.readyState === WebSocket.OPEN ||
-      socket.readyState === WebSocket.CONNECTING
-    )
-  ) {
-    setStatus("Zaten bağlısın veya bağlanıyorsun.");
+  if (message.type === "error") {
+    setStatus(message.message || "Sunucu hatası.");
+  }
+}
+
+// BAĞLANTI
+
+function connectToServer() {
+  if (!token || connecting) return;
+
+  if (socket && socket.readyState <= WebSocket.OPEN) {
+    setStatus("Zaten bağlısın.");
     return;
   }
 
   connecting = true;
-  myName = null;
-
   setStatus("Sunucuya bağlanılıyor...");
 
-  const newSocket = new WebSocket(SERVER_URL);
-  socket = newSocket;
+  const ws = new WebSocket(SERVER_URL);
+  socket = ws;
 
-  newSocket.onopen = () => {
-    if (socket !== newSocket) return;
-
-    newSocket.send(JSON.stringify({
-      type: "join",
-      name
+  ws.onopen = () => {
+    ws.send(JSON.stringify({
+      type: "authenticate",
+      token
     }));
-
-    window.ExlandGame?.start(newSocket);
   };
 
-  newSocket.onmessage = event => {
-    if (socket !== newSocket) return;
-
+  ws.onmessage = event => {
     try {
-      const message = JSON.parse(event.data);
-      handleServerMessage(message);
+      handleServerMessage(JSON.parse(event.data));
     } catch (error) {
-      console.error("Sunucu mesajı okunamadı:", error);
+      console.error("Mesaj okunamadı:", error);
     }
   };
 
-  newSocket.onerror = () => {
-    if (socket !== newSocket) return;
-
+  ws.onerror = () => {
     connecting = false;
-    setStatus("Sunucu bağlantı hatası.");
+    setStatus("Bağlantı hatası.");
   };
 
-  newSocket.onclose = () => {
-    if (socket !== newSocket) return;
-
+  ws.onclose = () => {
     connecting = false;
     socket = null;
-    myName = null;
-
-    setStatus("Sunucu bağlantısı kapandı.");
-
-    for (const name of [...peers.keys()]) {
-      removePeer(name);
-    }
 
     connectedPlayers.clear();
+
+    for (const id of [...peers.keys()]) {
+      removePeer(id);
+    }
 
     if (localStream) {
       localStream.getTracks().forEach(track => track.stop());
@@ -627,49 +627,38 @@ function connectToServer(name) {
 
     muted = false;
     updateMicButton();
+
+    setStatus("Sunucu bağlantısı kapandı.");
   };
 }
 
-$("#connect")?.addEventListener("click", () => {
-  const name = $("#playerName")?.value.trim() || "";
+function disconnect() {
+  if (socket) socket.close();
 
-  if (!/^[a-zA-Z0-9_]{3,16}$/.test(name)) {
-    setStatus("Oyuncu adı 3–16 karakter olmalı. Harf, sayı ve _ kullan.");
-    return;
-  }
+  socket = null;
+  connecting = false;
+}
 
-  connectToServer(name);
-});
+$("#connect")?.addEventListener("click", connectToServer);
 
-// --------------------------------------------------
 // OYUN DÜĞMELERİ
-// --------------------------------------------------
 
 $("#fire")?.addEventListener("click", () => {
   if (!socket || socket.readyState !== WebSocket.OPEN) {
-    setStatus("Ateş etmek için önce sunucuya bağlan.");
+    setStatus("Önce sunucuya bağlan.");
     return;
   }
 
-  socket.send(JSON.stringify({
-    type: "shoot"
-  }));
+  socket.send(JSON.stringify({ type: "shoot" }));
 });
 
 $("#reload")?.addEventListener("click", () => {
-  setStatus("Şarjör sistemi henüz sunucuya eklenmedi.");
+  setStatus("Şarjör sistemi henüz etkin değil.");
 });
-
-// Crouch düğmesinin tıklama olayı game.js tarafından yönetiliyor.
-// Burada ikinci bir click listener eklemiyoruz.
 
 $("#door")?.addEventListener("click", () => {
-  setStatus("Kapı etkileşimi henüz oyuna eklenmedi.");
+  setStatus("Kapı sistemi henüz etkin değil.");
 });
-
-// --------------------------------------------------
-// MİKROFON VE HOPARLÖR
-// --------------------------------------------------
 
 $("#mic")?.addEventListener("click", enableMicrophone);
 
@@ -681,11 +670,10 @@ $("#speaker")?.addEventListener("click", () => {
   });
 
   updateSpeakerButton();
-  setStatus(speakerMuted ? "Diğer oyuncuların sesi kapatıldı." : "Diğer oyuncuların sesi açıldı.");
 });
 
-// --------------------------------------------------
-// BAŞLAT
-// --------------------------------------------------
+updateMicButton();
+updateSpeakerButton();
 
-init();
+initCreator();
+checkSession();
