@@ -5,11 +5,25 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="theme-color" content="#101827">
+  <meta name="description" content="EXLAND Multiplayer FPS">
   <title>EXLAND</title>
-  <link rel="stylesheet" href="style.css">
-</head>
-<body>
 
+  <link rel="stylesheet" href="./style.css">
+
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+    }
+  }
+  </script>
+
+  <script type="module" src="./game.js"></script>
+  <script src="./app.js" defer></script>
+</head>
+
+<body>
   <header class="topbar">
     <h1>EXLAND</h1>
     <span class="online-status">● MULTIPLAYER</span>
@@ -59,8 +73,8 @@
       <select id="beard"></select>
 
       <div class="actions">
-        <button id="random">🎲 Rastgele</button>
-        <button id="save">DEVAM ET</button>
+        <button id="random" type="button">🎲 Rastgele</button>
+        <button id="save" type="button">DEVAM ET</button>
       </div>
     </section>
 
@@ -77,8 +91,10 @@
         autocomplete="off"
       >
 
-      <button id="connect">SUNUCUYA BAĞLAN</button>
-      <p id="connection">Henüz bağlanmadın.</p>
+      <button id="connect" type="button">SUNUCUYA BAĞLAN</button>
+      <p id="connection" role="status" aria-live="polite">
+        Henüz bağlanmadın.
+      </p>
     </section>
 
     <section id="gamePanel" class="panel">
@@ -89,22 +105,17 @@
       </div>
 
       <div class="game-controls">
-        <button id="fire">🔥 ATEŞ</button>
-        <button id="reload">ŞARJÖR ↻</button>
-        <button id="crouch">ÇÖMEL</button>
-        <button id="door">🚪 KAPI</button>
+        <button id="fire" type="button">🔥 ATEŞ</button>
+        <button id="reload" type="button">ŞARJÖR ↻</button>
+        <button id="crouch" type="button">ÇÖMEL</button>
+        <button id="door" type="button">🚪 KAPI</button>
       </div>
 
       <div class="voice-controls">
-        <button id="mic">🎙 MİKROFON KAPALI</button>
-        <button id="speaker">🔊 SES AÇIK</button>
+        <button id="mic" type="button">🎙 MİKROFON KAPALI</button>
+        <button id="speaker" type="button">🔊 SES AÇIK</button>
       </div>
     </section>
   </main>
-
-  <script src="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js"></script>
-  <script src="game.js"></script>
-  <script src="app.js"></script>
-
 </body>
 </html>
