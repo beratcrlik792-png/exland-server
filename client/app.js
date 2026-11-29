@@ -341,6 +341,15 @@ function sendSignal(to, signal) {
   }));
 }
 
+function attachLocalTracks(pc) {
+  if (!localStream) return;
+
+  for (const track of localStream.getTracks()) {
+    const alreadyAdded = pc.getSenders().some(sender => sender.track?.id === track.id);
+    if (!alreadyAdded) pc.addTrack(track, localStream);
+  }
+}
+
 function createPeer(id) {
   if (peers.has(id)) return peers.get(id);
 
@@ -350,9 +359,7 @@ function createPeer(id) {
   peers.set(id, peer);
 
   if (localStream) {
-    localStream.getTracks().forEach(track => {
-      pc.addTrack(track, localStream);
-    });
+    attachLocalTracks(pc);
   }
 
   pc.onicecandidate = event => {
@@ -420,11 +427,8 @@ async function handleSignal(from, signal) {
       }
 
       if (signal.description.type === "offer") {
-        if (localStream) {
-          localStream.getTracks().forEach(track => {
-            pc.addTrack(track, localStream);
-          });
-        }
+        // Teklif, mikrofon açılmadan geldiyse yerel ses izlerini şimdi ekle.
+        attachLocalTracks(pc);
 
         const answer = await pc.createAnswer();
         await pc.setLocalDescription(answer);
@@ -522,6 +526,7 @@ function handleServerMessage(message) {
           player.x,
           player.z
         );
+        if (localStream) startPeer(player.id);
       }
     }
 
@@ -538,6 +543,7 @@ function handleServerMessage(message) {
         player.x,
         player.z
       );
+      if (localStream) startPeer(player.id);
     }
 
     return;
