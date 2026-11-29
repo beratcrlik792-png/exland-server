@@ -1,3 +1,4 @@
+
 import express from "express";
 import http from "node:http";
 import crypto from "node:crypto";
@@ -27,42 +28,156 @@ const pool = new pg.Pool({
 });
 
 app.use(express.json({ limit: "32kb" }));
-app.use(rateLimit({
-  windowMs: 15 * 60 * 1000,
-  limit: 180
-}));
+app.use(rateLimit({ windowMs: 15 * 60 * 1000, limit: 180 }));
 app.use(express.static(path.join(__dirname, "client")));
 
 const sockets = new Map();
 const players = new Map();
+const rooms = new Map();
 
 const makeId = () => crypto.randomUUID();
+const validName = name => /^[A-Za-z0-9_]{3,16}$/.test(name);
+const hashToken = token => crypto.createHmac("sha256", SESSION_SECRET).update(token).digest("hex");
 
-const hashToken = token =>
-  crypto.createHmac("sha256", SESSION_SECRET)
-    .update(token)
-    .digest("hex");
-
-const validName = name =>
-  /^[A-Za-z0-9_]{3,16}$/.test(name);
-
-const send = (ws, data) => {
-  if (ws.readyState === WebSocket.OPEN) {
+function send(ws, data) {
+  if (ws?.readyState === WebSocket.OPEN) {
     ws.send(JSON.stringify(data));
   }
-};
+}
 
-const broadcast = (data, except = null) => {
+function roomInfo(room) {
+  return {
+    code: room.code,
+    name: room.name,
+    owner: room.owner,
+    private: room.private,
+    locked: room.locked,
+    maxPlayers: room.maxPlayers,
+    players: [...room.players.values()].map(p => ({
+      id: p.id,
+      name: p.name,
+      team: p.team,
+      x: p.x,
+      y: p.y,
+      z: p.z
+    })),
+    playerCount: room.players.size
+  };
+}
+
+function sendRoom(room, data, except = null) {
+  for (const player of room.players.values()) {
+    const ws = sockets.get(player.id);
+    if (ws && ws !== except) send(ws, data);
+  }
+}
+
+function publicRooms() {
+  return [...rooms.values()]
+    .filter(room => !room.private)
+    .map(roomInfo);
+}
+
+function updateRoom(room) {
+  sendRoom(room, {
+    type: "roomUpdated",
+    room: roomInfo(room)
+  });
+}
+
+function broadcastRoomList() {
   for (const ws of wss.clients) {
-    if (
-      ws !== except &&
-      ws.readyState === WebSocket.OPEN &&
-      ws.user
-    ) {
-      send(ws, data);
+    if (ws.readyState === WebSocket.OPEN && ws.user) {
+      send(ws, { type: "roomList", rooms: publicRooms() });
     }
   }
-};
+}
+
+function createCode() {
+  let code;
+  do {
+    code = String(Math.floor(100000 + Math.random() * 900000));
+  } while (rooms.has(code));
+  return code;
+}
+
+function leaveRoom(ws) {
+  const code = ws.roomCode;
+  if (!code) return;
+
+  const room = rooms.get(code);
+  if (!room) {
+    ws.roomCode = null;
+    return;
+  }
+
+  const player = room.players.get(ws.user.id);
+  room.players.delete(ws.user.id);
+  ws.roomCode = null;
+
+  if (room.owner === ws.user.id && room.players.size) {
+    room.owner = room.players.keys().next().value;
+  }
+
+  if (room.players.size === 0) {
+    rooms.delete(code);
+  } else {
+    sendRoom(room, {
+      type: "playerLeft",
+      id: ws.user.id,
+      name: player?.name
+    });
+    updateRoom(room);
+  }
+
+  broadcastRoomList();
+}
+
+function joinRoom(ws, code) {
+  const room = rooms.get(String(code || "").trim());
+
+  if (!room) {
+    return send(ws, { type: "error", message: "Oda bulunamadı." });
+  }
+
+  if (room.locked) {
+    return send(ws, { type: "error", message: "Bu oda kilitli." });
+  }
+
+  if (room.players.size >= room.maxPlayers) {
+    return send(ws, { type: "error", message: "Oda dolu." });
+  }
+
+  leaveRoom(ws);
+
+  const player = players.get(ws.user.id) || {
+    id: ws.user.id,
+    name: ws.user.username,
+    x: 0,
+    y: 0,
+    z: 0
+  };
+
+  player.team = room.players.size % 2 === 0 ? "red" : "blue";
+
+  room.players.set(player.id, player);
+  players.set(player.id, player);
+  ws.roomCode = room.code;
+
+  send(ws, {
+    type: "roomJoined",
+    room: roomInfo(room),
+    playerId: player.id
+  });
+
+  sendRoom(room, {
+    type: "playerJoined",
+    player
+  }, ws);
+
+  updateRoom(room);
+  broadcastRoomList();
+}
 
 async function initializeDatabase() {
   await pool.query(`
@@ -91,21 +206,16 @@ async function initializeDatabase() {
   const adminPassword = process.env.ADMIN_INITIAL_PASSWORD;
 
   if (adminName && adminPassword && validName(adminName)) {
-    const existing = await pool.query(
+    const exists = await pool.query(
       "SELECT id FROM exland_accounts WHERE username=$1",
       [adminName]
     );
 
-    if (!existing.rowCount) {
+    if (!exists.rowCount) {
       await pool.query(
-        `INSERT INTO exland_accounts
-         (id, username, password_hash, role)
+        `INSERT INTO exland_accounts (id, username, password_hash, role)
          VALUES ($1,$2,$3,'admin')`,
-        [
-          makeId(),
-          adminName,
-          await bcrypt.hash(adminPassword, 12)
-        ]
+        [makeId(), adminName, await bcrypt.hash(adminPassword, 12)]
       );
     }
   }
@@ -118,8 +228,7 @@ async function getUser(token) {
     SELECT a.id, a.username, a.role
     FROM exland_sessions s
     JOIN exland_accounts a ON a.id=s.user_id
-    WHERE s.token_hash=$1
-    AND s.expires_at>NOW()
+    WHERE s.token_hash=$1 AND s.expires_at>NOW()
   `, [hashToken(token)]);
 
   return result.rows[0] || null;
@@ -127,21 +236,13 @@ async function getUser(token) {
 
 function getToken(req) {
   const header = req.headers.authorization || "";
-  return header.startsWith("Bearer ")
-    ? header.slice(7)
-    : "";
+  return header.startsWith("Bearer ") ? header.slice(7) : "";
 }
 
 async function auth(req, res, next) {
   try {
     const user = await getUser(getToken(req));
-
-    if (!user) {
-      return res.status(401).json({
-        error: "Oturum geçersiz."
-      });
-    }
-
+    if (!user) return res.status(401).json({ error: "Oturum geçersiz." });
     req.user = user;
     next();
   } catch (error) {
@@ -151,15 +252,10 @@ async function auth(req, res, next) {
 
 function admin(req, res, next) {
   if (req.user.role !== "admin") {
-    return res.status(403).json({
-      error: "Yönetici yetkisi gerekli."
-    });
+    return res.status(403).json({ error: "Yönetici yetkisi gerekli." });
   }
-
   next();
 }
-
-/* REGISTER */
 
 app.post("/api/register", async (req, res, next) => {
   try {
@@ -167,58 +263,38 @@ app.post("/api/register", async (req, res, next) => {
     const password = String(req.body.password || "");
 
     if (!validName(username)) {
-      return res.status(400).json({
-        error: "Kullanıcı adı 3-16 karakter olmalı."
-      });
+      return res.status(400).json({ error: "Kullanıcı adı 3-16 karakter olmalı." });
     }
 
     if (password.length < 8) {
-      return res.status(400).json({
-        error: "Şifre en az 8 karakter olmalı."
-      });
+      return res.status(400).json({ error: "Şifre en az 8 karakter olmalı." });
     }
 
-    const userId = makeId();
+    const id = makeId();
 
-    await pool.query(`
-      INSERT INTO exland_accounts
-      (id, username, password_hash)
-      VALUES ($1,$2,$3)
-    `, [
-      userId,
-      username,
-      await bcrypt.hash(password, 12)
-    ]);
+    await pool.query(
+      "INSERT INTO exland_accounts(id,username,password_hash) VALUES($1,$2,$3)",
+      [id, username, await bcrypt.hash(password, 12)]
+    );
 
     const token = crypto.randomBytes(32).toString("hex");
 
-    await pool.query(`
-      INSERT INTO exland_sessions
-      (token_hash,user_id,expires_at)
-      VALUES ($1,$2,NOW()+INTERVAL '30 days')
-    `, [hashToken(token), userId]);
+    await pool.query(
+      "INSERT INTO exland_sessions(token_hash,user_id,expires_at) VALUES($1,$2,NOW()+INTERVAL '30 days')",
+      [hashToken(token), id]
+    );
 
     res.status(201).json({
       token,
-      user: {
-        id: userId,
-        username,
-        role: "player"
-      }
+      user: { id, username, role: "player" }
     });
-
   } catch (error) {
     if (error.code === "23505") {
-      return res.status(409).json({
-        error: "Kullanıcı adı zaten alınmış."
-      });
+      return res.status(409).json({ error: "Bu kullanıcı adı alınmış." });
     }
-
     next(error);
   }
 });
-
-/* LOGIN */
 
 app.post("/api/login", async (req, res, next) => {
   try {
@@ -232,13 +308,8 @@ app.post("/api/login", async (req, res, next) => {
 
     const account = result.rows[0];
 
-    if (
-      !account ||
-      !(await bcrypt.compare(password, account.password_hash))
-    ) {
-      return res.status(401).json({
-        error: "Kullanıcı adı veya şifre hatalı."
-      });
+    if (!account || !(await bcrypt.compare(password, account.password_hash))) {
+      return res.status(401).json({ error: "Kullanıcı adı veya şifre hatalı." });
     }
 
     const ban = await pool.query(
@@ -247,18 +318,15 @@ app.post("/api/login", async (req, res, next) => {
     );
 
     if (ban.rowCount) {
-      return res.status(403).json({
-        error: "Hesap yasaklanmış: " + ban.rows[0].reason
-      });
+      return res.status(403).json({ error: "Hesap yasaklanmış: " + ban.rows[0].reason });
     }
 
     const token = crypto.randomBytes(32).toString("hex");
 
-    await pool.query(`
-      INSERT INTO exland_sessions
-      (token_hash,user_id,expires_at)
-      VALUES ($1,$2,NOW()+INTERVAL '30 days')
-    `, [hashToken(token), account.id]);
+    await pool.query(
+      "INSERT INTO exland_sessions(token_hash,user_id,expires_at) VALUES($1,$2,NOW()+INTERVAL '30 days')",
+      [hashToken(token), account.id]
+    );
 
     res.json({
       token,
@@ -268,19 +336,12 @@ app.post("/api/login", async (req, res, next) => {
         role: account.role
       }
     });
-
   } catch (error) {
     next(error);
   }
 });
 
-/* CURRENT USER */
-
-app.get("/api/me", auth, (req, res) => {
-  res.json({ user: req.user });
-});
-
-/* LOGOUT */
+app.get("/api/me", auth, (req, res) => res.json({ user: req.user }));
 
 app.post("/api/logout", auth, async (req, res, next) => {
   try {
@@ -288,38 +349,24 @@ app.post("/api/logout", auth, async (req, res, next) => {
       "DELETE FROM exland_sessions WHERE token_hash=$1",
       [hashToken(getToken(req))]
     );
-
     res.json({ ok: true });
   } catch (error) {
     next(error);
   }
 });
 
-/* ADMIN PLAYER LIST */
-
 app.get("/api/admin/players", auth, admin, async (req, res, next) => {
   try {
     const result = await pool.query(`
-      SELECT
-        a.id,
-        a.username,
-        a.role,
-        a.created_at,
-        EXISTS(
-          SELECT 1 FROM exland_bans b
-          WHERE b.user_id=a.id
-        ) AS banned
-      FROM exland_accounts a
-      ORDER BY a.created_at DESC
+      SELECT a.id,a.username,a.role,a.created_at,
+      EXISTS(SELECT 1 FROM exland_bans b WHERE b.user_id=a.id) AS banned
+      FROM exland_accounts a ORDER BY a.created_at DESC
     `);
-
     res.json({ players: result.rows });
   } catch (error) {
     next(error);
   }
 });
-
-/* BAN PLAYER */
 
 app.post("/api/admin/ban/:id", auth, admin, async (req, res, next) => {
   try {
@@ -328,78 +375,49 @@ app.post("/api/admin/ban/:id", auth, admin, async (req, res, next) => {
       [req.params.id]
     );
 
-    if (!target.rowCount) {
-      return res.status(404).json({
-        error: "Oyuncu bulunamadı."
-      });
+    if (!target.rowCount) return res.status(404).json({ error: "Oyuncu bulunamadı." });
+
+    if (target.rows[0].id === req.user.id || target.rows[0].role === "admin") {
+      return res.status(400).json({ error: "Bu hesap yasaklanamaz." });
     }
 
-    if (
-      target.rows[0].id === req.user.id ||
-      target.rows[0].role === "admin"
-    ) {
-      return res.status(400).json({
-        error: "Bu hesap yasaklanamaz."
-      });
-    }
-
-    const reason = String(
-      req.body.reason || "Yönetici kararı"
-    ).slice(0, 240);
+    const reason = String(req.body.reason || "Yönetici kararı").slice(0, 240);
 
     await pool.query(`
-      INSERT INTO exland_bans(user_id,reason)
-      VALUES($1,$2)
-      ON CONFLICT(user_id)
-      DO UPDATE SET reason=EXCLUDED.reason
+      INSERT INTO exland_bans(user_id,reason) VALUES($1,$2)
+      ON CONFLICT(user_id) DO UPDATE SET reason=EXCLUDED.reason
     `, [req.params.id, reason]);
 
     for (const ws of wss.clients) {
       if (ws.user?.id === req.params.id) {
-        send(ws, {
-          type: "error",
-          message: "Hesabınız yasaklandı."
-        });
+        send(ws, { type: "error", message: "Hesabınız yasaklandı." });
         ws.close();
       }
     }
 
     res.json({ ok: true });
-
   } catch (error) {
     next(error);
   }
 });
 
-/* UNBAN PLAYER */
-
 app.delete("/api/admin/ban/:id", auth, admin, async (req, res, next) => {
   try {
-    await pool.query(
-      "DELETE FROM exland_bans WHERE user_id=$1",
-      [req.params.id]
-    );
-
+    await pool.query("DELETE FROM exland_bans WHERE user_id=$1", [req.params.id]);
     res.json({ ok: true });
   } catch (error) {
     next(error);
   }
 });
 
-/* WEBSOCKET */
-
 server.on("upgrade", (request, socket, head) => {
-  if (request.url !== "/ws") {
-    return socket.destroy();
-  }
-
-  wss.handleUpgrade(request, socket, head, ws => {
-    wss.emit("connection", ws, request);
-  });
+  if (request.url !== "/ws") return socket.destroy();
+  wss.handleUpgrade(request, socket, head, ws => wss.emit("connection", ws, request));
 });
 
 wss.on("connection", ws => {
   ws.user = null;
+  ws.roomCode = null;
   ws.lastMove = 0;
 
   ws.on("message", async raw => {
@@ -407,103 +425,150 @@ wss.on("connection", ws => {
       const msg = JSON.parse(raw.toString());
 
       if (!ws.user) {
-        if (msg.type !== "authenticate") {
-          return ws.close(4001);
-        }
+        if (msg.type !== "authenticate") return ws.close(4001);
 
         const user = await getUser(msg.token);
-
-        if (!user) {
-          return ws.close(4001);
-        }
+        if (!user) return ws.close(4001);
 
         const ban = await pool.query(
           "SELECT 1 FROM exland_bans WHERE user_id=$1",
           [user.id]
         );
 
-        if (ban.rowCount) {
-          return ws.close(4003);
-        }
+        if (ban.rowCount) return ws.close(4003);
 
         ws.user = user;
+        sockets.set(user.id, ws);
 
-        send(ws, {
-          type: "authenticated",
-          user
-        });
-
+        send(ws, { type: "authenticated", user });
         return;
       }
 
       if (msg.type === "join") {
-        const name = String(
-          msg.name || ws.user.username
-        ).trim();
+        const name = String(msg.name || ws.user.username).trim();
 
         if (!validName(name)) {
-          return send(ws, {
-            type: "error",
-            message: "Geçersiz oyuncu adı."
-          });
+          return send(ws, { type: "error", message: "Geçersiz oyuncu adı." });
         }
 
         const player = {
           id: ws.user.id,
           name,
+          team: "red",
           x: 0,
           y: 0,
           z: 0
         };
 
-        players.set(ws.user.id, player);
-        sockets.set(ws.user.id, ws);
-
-        send(ws, {
-          type: "welcome",
-          id: ws.user.id,
-          players: [...players.values()]
-        });
-
-        broadcast({
-          type: "playerJoined",
-          player
-        }, ws);
+        players.set(player.id, player);
+        send(ws, { type: "welcome", id: player.id, players: [] });
+        return;
       }
 
-      if (msg.type === "move" && players.has(ws.user.id)) {
-        const now = Date.now();
+      if (msg.type === "listRooms") {
+        return send(ws, { type: "roomList", rooms: publicRooms() });
+      }
 
+      if (msg.type === "createRoom") {
+        leaveRoom(ws);
+
+        const code = createCode();
+        const room = {
+          code,
+          name: String(msg.name || "EXLAND Odası").slice(0, 28),
+          owner: ws.user.id,
+          private: Boolean(msg.private),
+          locked: false,
+          maxPlayers: Math.max(2, Math.min(16, Number(msg.maxPlayers) || 10)),
+          players: new Map()
+        };
+
+        rooms.set(code, room);
+        joinRoom(ws, code);
+        send(ws, { type: "roomCreated", code });
+        return;
+      }
+
+      if (msg.type === "joinRoom") {
+        joinRoom(ws, msg.code);
+        return;
+      }
+
+      if (msg.type === "leaveRoom") {
+        leaveRoom(ws);
+        send(ws, { type: "leftRoom" });
+        return;
+      }
+
+      if (msg.type === "selectTeam") {
+        const room = rooms.get(ws.roomCode);
+        if (!room) return;
+
+        const team = msg.team === "blue" ? "blue" : "red";
+        const player = room.players.get(ws.user.id);
+        if (!player) return;
+
+        player.team = team;
+
+        sendRoom(room, {
+          type: "teamChanged",
+          id: player.id,
+          team
+        });
+
+        updateRoom(room);
+        return;
+      }
+
+      if (msg.type === "roomSettings") {
+        const room = rooms.get(ws.roomCode);
+        if (!room || room.owner !== ws.user.id) return;
+
+        if (typeof msg.locked === "boolean") room.locked = msg.locked;
+        if (typeof msg.private === "boolean") room.private = msg.private;
+
+        if (Number.isFinite(msg.maxPlayers)) {
+          room.maxPlayers = Math.max(2, Math.min(16, msg.maxPlayers));
+        }
+
+        updateRoom(room);
+        broadcastRoomList();
+        return;
+      }
+
+      if (msg.type === "move") {
+        const room = rooms.get(ws.roomCode);
+        const player = room?.players.get(ws.user.id);
+        if (!player) return;
+
+        const now = Date.now();
         if (now - ws.lastMove < 35) return;
         ws.lastMove = now;
 
-        const player = players.get(ws.user.id);
-
         for (const key of ["x", "y", "z"]) {
           if (Number.isFinite(msg[key])) {
-            player[key] = Math.max(
-              -10000,
-              Math.min(10000, msg[key])
-            );
+            player[key] = Math.max(-10000, Math.min(10000, msg[key]));
           }
         }
 
-        broadcast({
-          type: "playerMoved",
-          player
-        }, ws);
+        sendRoom(room, { type: "playerMoved", player }, ws);
+        return;
       }
 
       if (msg.type === "shoot") {
-        broadcast({
-          type: "playerShot",
-          id: ws.user.id
-        }, ws);
+        const room = rooms.get(ws.roomCode);
+        if (room) sendRoom(room, { type: "playerShot", id: ws.user.id }, ws);
+        return;
       }
 
       if (msg.type === "webrtc-signal") {
-        const target = sockets.get(msg.to);
+        const room = rooms.get(ws.roomCode);
+        if (!room) return;
 
+        const targetId = msg.to || msg.target;
+        if (!room.players.has(targetId)) return;
+
+        const target = sockets.get(targetId);
         if (target) {
           send(target, {
             type: "webrtc-signal",
@@ -512,39 +577,25 @@ wss.on("connection", ws => {
           });
         }
       }
-
     } catch {
-      send(ws, {
-        type: "error",
-        message: "Geçersiz mesaj."
-      });
+      send(ws, { type: "error", message: "Geçersiz mesaj." });
     }
   });
 
   ws.on("close", () => {
+    leaveRoom(ws);
+
     if (ws.user && sockets.get(ws.user.id) === ws) {
       sockets.delete(ws.user.id);
       players.delete(ws.user.id);
-
-      broadcast({
-        type: "playerLeft",
-        id: ws.user.id
-      });
     }
   });
 });
 
-/* ERROR HANDLER */
-
 app.use((error, req, res, next) => {
   console.error(error);
-
-  res.status(500).json({
-    error: "Sunucu hatası."
-  });
+  res.status(500).json({ error: "Sunucu hatası." });
 });
-
-/* START */
 
 await initializeDatabase();
 
