@@ -461,7 +461,38 @@ wss.on("connection", ws => {
         };
 
         players.set(player.id, player);
-        send(ws, { type: "welcome", id: player.id, players: [] });
+
+        // İstemci oda seçimi ekranı sunmuyorsa otomatik olarak açık bir odaya katıl.
+        let room = [...rooms.values()].find(candidate =>
+          !candidate.private &&
+          !candidate.locked &&
+          candidate.players.size < candidate.maxPlayers
+        );
+
+        if (!room) {
+          const code = createCode();
+          room = {
+            code,
+            name: "EXLAND Genel Oda",
+            owner: ws.user.id,
+            private: false,
+            locked: false,
+            maxPlayers: 16,
+            players: new Map()
+          };
+          rooms.set(code, room);
+        }
+
+        joinRoom(ws, room.code);
+
+        const joinedRoom = rooms.get(ws.roomCode);
+        send(ws, {
+          type: "welcome",
+          id: player.id,
+          players: joinedRoom
+            ? [...joinedRoom.players.values()].filter(p => p.id !== player.id)
+            : []
+        });
         return;
       }
 
