@@ -1,4 +1,5 @@
-const SERVER_URL = "wss://exland-server-production.up.railway.app/ws";
+const API_BASE = "https://exland-server-production.up.railway.app";
+const SERVER_URL = API_BASE + "/ws";
 
 let token = localStorage.getItem("exland_token");
 let socket = null;
@@ -87,7 +88,7 @@ function renderRanks() {
 async function loadCompetitive() {
   if (!token) return;
   try {
-    const response = await fetch("/api/competitive", {
+    const response = await fetch(API_BASE + "/api/competitive", {
       headers: { Authorization: "Bearer " + token }
     });
     if (!response.ok) throw new Error("EC bilgisi alınamadı.");
@@ -167,7 +168,7 @@ async function authRequest(endpoint) {
   try {
     setAuthStatus("İşlem yapılıyor...");
 
-    const response = await fetch("/api/" + endpoint, {
+    const response = await fetch(API_BASE + "/api/" + endpoint, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ username, password })
@@ -200,7 +201,7 @@ async function checkSession() {
   }
 
   try {
-    const response = await fetch("/api/me", {
+    const response = await fetch(API_BASE + "/api/me", {
       headers: { Authorization: "Bearer " + token }
     });
 
@@ -236,7 +237,7 @@ function afterLogin() {
 $("#logout")?.addEventListener("click", async () => {
   if (token) {
     try {
-      await fetch("/api/logout", {
+      await fetch(API_BASE + "/api/logout", {
         method: "POST",
         headers: { Authorization: "Bearer " + token }
       });
@@ -254,7 +255,7 @@ $("#logout")?.addEventListener("click", async () => {
 
 async function initCreator() {
   try {
-    const response = await fetch("/assets/catalog/cosmetics.json");
+    const response = await fetch("./assets/catalog/cosmetics.json");
 
     if (!response.ok) throw new Error("Katalog bulunamadı.");
 
