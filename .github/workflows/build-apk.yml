@@ -11,38 +11,38 @@ jobs:
 
     steps:
       - name: Depoyu İndir
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Node.js Kur
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
-          node-version: '20'
+          node-version: '22'
 
-      - name: Java 17 Kur
-        uses: actions/setup-java@v4
+      - name: Java 21 Kur
+        uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
-          java-version: '17'
+          java-version: '21'
 
-      - name: Capacitor Kur ve Android Projesi Oluştur
+      - name: Capacitor Kur ve APK Hazırla
         run: |
+          mkdir -p build_app
+          cp -r client build_app/www
+          if [ ! -f "build_app/www/index.html" ]; then
+            echo '<!DOCTYPE html><html><head><meta charset="utf-8"><title>Exland</title></head><body><h1>Exland Yukleniyor...</h1></body></html>' > build_app/www/index.html
+          fi
+          cd build_app
           npm init -y
           npm install @capacitor/core @capacitor/cli @capacitor/android
-          npx cap init "Exland" "com.exland.ex" --web-dir="client"
+          npx cap init "Exland" "com.exland.ex" --web-dir="www"
           npx cap add android
-
-      - name: Ekranı Yatay (Landscape) Yap ve Tam Ekran Ayarla
-        run: |
           sed -i 's/<activity/<activity android:screenOrientation="landscape"/g' android/app/src/main/AndroidManifest.xml
-
-      - name: APK Derle (Debug)
-        run: |
           cd android
           chmod +x gradlew
           ./gradlew assembleDebug
 
       - name: APK Dosyasını Yükle
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: Exland-APK
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          path: build_app/android/app/build/outputs/apk/debug/app-debug.apk
