@@ -36,6 +36,53 @@ jobs:
           npm install @capacitor/core @capacitor/cli @capacitor/android
           npx cap init "Exland" "com.exland.ex" --web-dir="www"
           npx cap add android
+
+          # Depo kökündeki Exland.png dosyasını Android uygulama simgelerine dönüştür.
+          python3 -m pip install --quiet Pillow
+          python3 - <<'PY'
+          from PIL import Image
+          from pathlib import Path
+
+          source = Path("../Exland.png")
+          if not source.is_file():
+              raise SystemExit("HATA: Depo kökünde Exland.png bulunamadı. PNG dosyasını bu isimle ekleyin.")
+
+          original = Image.open(source).convert("RGBA")
+          if original.width == 0 or original.height == 0:
+              raise SystemExit("HATA: Exland.png geçerli bir görsel değil.")
+
+          # Android launcher yoğunlukları ve piksel boyutları.
+          sizes = {
+              "mipmap-mdpi": 48,
+              "mipmap-hdpi": 72,
+              "mipmap-xhdpi": 96,
+              "mipmap-xxhdpi": 144,
+              "mipmap-xxxhdpi": 192,
+          }
+
+          res = Path("android/app/src/main/res")
+          for folder, size in sizes.items():
+              target = res / folder
+              target.mkdir(parents=True, exist_ok=True)
+
+              # Klasik launcher simgesi.
+              icon = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+              fitted = original.copy()
+              fitted.thumbnail((size, size), Image.Resampling.LANCZOS)
+              icon.alpha_composite(fitted, ((size - fitted.width) // 2, (size - fitted.height) // 2))
+              icon.save(target / "ic_launcher.png")
+              icon.save(target / "ic_launcher_round.png")
+
+              # Adaptive icon ön planı: Android'in dairesel/kırpılmış maskeleri için boşluk bırak.
+              fg_size = int(size * 1.5)
+              foreground = Image.new("RGBA", (fg_size, fg_size), (0, 0, 0, 0))
+              mark = original.copy()
+              mark.thumbnail((int(fg_size * 0.66), int(fg_size * 0.66)), Image.Resampling.LANCZOS)
+              foreground.alpha_composite(mark, ((fg_size - mark.width) // 2, (fg_size - mark.height) // 2))
+              foreground.save(target / "ic_launcher_foreground.png")
+
+          print("Exland.png Android launcher simgelerine uygulandı.")
+          PY
           sed -i 's/<activity/<activity android:screenOrientation="landscape"/g' android/app/src/main/AndroidManifest.xml
           cd android
           chmod +x gradlew
